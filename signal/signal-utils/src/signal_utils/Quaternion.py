@@ -10,9 +10,20 @@ class Quaternion:
     ABS_TOL = 1e-8
     REL_TOL = 1e-5
 
-    def __init__(self, s: float = 0.0, v: np.ndarray = np.zeros(3, dtype=np.float32)):
-        self.s = s
-        self.v = np.array(v, dtype=np.float32)
+    def __init__(
+        self,
+        s: int | float | np.number = np.float32(0.0),
+        v: np.ndarray = np.zeros(3, dtype=np.float32),
+    ):
+        if not isinstance(s, (float, int, np.number)):
+            raise ValueError("Scalar part of quaternion must be a number.")
+        self.s = np.float32(s)
+
+        if not isinstance(v, np.ndarray) or v.shape != (3,):
+            raise ValueError(
+                "Vector part of quaternion must be a numpy array with shape (3,)"
+            )
+        self.v = v.astype(np.float32).copy()
 
     def __str__(self):
         return f"Quaternion(s={self.s}, v={self.v})"
@@ -28,6 +39,14 @@ class Quaternion:
         return Quaternion(
             self.s + other.s,
             self.v + other.v,
+        )
+
+    def __sub__(self, other):
+        if not isinstance(other, Quaternion):
+            return NotImplemented
+        return Quaternion(
+            self.s - other.s,
+            self.v - other.v,
         )
 
     def __mul__(self, other):
@@ -136,7 +155,7 @@ class Quaternion:
         c32 = 2 * (self.v[1] * self.v[2] - self.s * self.v[0])
         c33 = self.s**2 - self.v[0] ** 2 - self.v[1] ** 2 + self.v[2] ** 2
 
-        return np.array([[c11, c12, c13], [c21, c22, c23], [c31, c32, c33]])
+        return np.array([[c11, c12, c13], [c21, c22, c23], [c31, c32, c33]]).T
 
     @staticmethod
     def fromDCM(C: np.ndarray):

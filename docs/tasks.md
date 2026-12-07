@@ -23,13 +23,19 @@ Other rules:
 
 ### In Progress
 
-- Implement a Kalman filter variant (classic, extended, unscented, etc.) on a jupyter notebook to compute orientation. Compare it against the Mahony Filter and complementary filter.
-
 ### Next
+
+- Resume ICM42688P basic driver implementation.
 
 ### Backlog
 
-- Resume ICM42688P driver implementation when I have the necessary hardware available.
+- Assemble second prototype electronics and verify correct operation.
+- Assemble second prototype case.
+- Refine protocol for stationary capturing: multiple captures on each pose, longer durations, randomized, order of poses and temperature conditions, separate data for validation, etc. Goal: estimate Kalman filter parameters better.
+- Refine protocol for exercise capturing: long stationary periods at the beginning, well-separated reps, mandatory video recording, separate data for validation. Goal: prepare data for evaluating repetition detection algorithms.
+- Capture new stationary and simple rotations data with the second prototype.
+- Capture new exercise data with the second prototype.
+- Fine-tune Kalman filter parameters and evaluate their performance on the new captured data. Address pending TODOs.
 - Implement a repetition detection algorithm on a jupyter notebook and evaluate it on real captures, comparing it against video references.
 - Fine tune BLE transmission parameters, pipe sizes, and task priorities/ISR behaviors, and other relevant system parameters to optimize for throughput after completing basic signal processing pipeline on device. Consider low passing + decimation in case the radio can't keep up.
 - Define BLE packet format explicitly to support multiple types. Write some form of encoder on the device and a decoder on the ble python client.
@@ -149,3 +155,4 @@ they are more prone to become outdated/stale.
 - Research how to use and wire logic analyzer between ESP32-S3 and the ICM-42688-P sensor, assemble everything on breadboard and attempt to use it either with a WHOAMI (or similar) register read or UART log read.
 - Read ICM-42688-P datasheet and review existing driver code referenced in ADR-11.
 - Perform tests to verify that the received sensor works and corresponds with the behavior documented in the datasheet. Result: it doesn't. I received an BMI323 instead of an ICM42688P. Purchased two another sensors from another vendor on Mercado Libre Internacional.
+- Implement a Kalman filter variant (classic, extended, unscented, etc.) on a jupyter notebook to compute orientation. Derive and document throughoutly all necessary equations and steps. Compare it against the Mahony Filter and a reference Kalman filter implementation.

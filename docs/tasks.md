@@ -23,9 +23,9 @@ Other rules:
 
 ### In Progress
 
-### Next
-
 - Resume ICM42688P basic driver implementation.
+
+### Next
 
 ### Backlog
 

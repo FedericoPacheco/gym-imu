@@ -37,14 +37,11 @@ note left of microcontroller
 end note
 
 ' Microcontroller + IMU
-microcontroller "D4" -- "INT1" sensor 
-microcontroller "D5" -- "CS" sensor
-microcontroller "D9 (MISO)" -- "SAO/SDO" sensor
-microcontroller "D10 (MOSI)" -- "SDA/SDI" sensor
-microcontroller "D8 (SCK)" -- "SCL/SCLK" sensor
+microcontroller "D3" -- "INT" sensor 
+microcontroller "D4 (SDA)" -- "SDA" sensor
+microcontroller "D5 (SCL)" -- "SCL" sensor
 microcontroller "3V3" -- "VCC" sensor
 microcontroller "GND" -- "GND" sensor
-' INT2 not used for now
 
 "Flashing/charging USB C" -down-> microcontroller
 
@@ -52,7 +49,7 @@ microcontroller "GND" -- "GND" sensor
 button "(+)" -right- "3V3" microcontroller
 button "(-)" -right- "D0" microcontroller
 microcontroller "D0" -right- "GND" microcontroller: 10kΩ resistor
-led "(+)" -right- "D2" microcontroller: 220Ω resistor
+led "(+)" -right- "D1" microcontroller: 220Ω resistor
 led "(-)" -right- "GND" microcontroller
 
 ' BLE 

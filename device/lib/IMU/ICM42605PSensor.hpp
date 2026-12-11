@@ -1,7 +1,9 @@
 #pragma once
 #include "driver/i2c_master.h"
+#include <Constants.hpp>
 #include <IMUSensorPort.hpp>
 #include <LoggerPort.hpp>
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <ports/ESP-IDF/ESPIDFPort.hpp>
@@ -23,8 +25,14 @@ Displayed slave address format: shifted
 Make sure that: analyzer sampling frequency >>> I2C clock frequency
 
 Relevant sections from datasheet (inside docs/assets/datasheets):
-* 9.3. I2C Interface, 9.4. I2C Communications Protocol
-* 13. Register map
+* I2C communication: 9.3. I2C Interface, 9.4. I2C Communications Protocol
+* Filters (notch, anti-alias, low-pass): 5. Signal path
+* Data queue: 6. FIFO
+* Sensor operation: 12. User notes
+* Registers: 13. Register map
+
+Espressif docs:
+https://docs.espressif.com/projects/esp-idf/en/release-v5.5/esp32s3/api-reference/peripherals/i2c.html
 */
 
 class ICM42605PSensor : public IMUSensorPort {
@@ -43,10 +51,29 @@ public:
 private:
   static constexpr uint8_t DEVICE_ADDRESS =
       0x68; // 110100 + 0 (slave address + AD0 low)
-  static constexpr uint32_t TRANSACTION_TIMEOUT_MS = 100;
+  static constexpr uint32_t TRANSACTION_TIMEOUT_MS = -1; // 100;
 
   enum Registers : uint8_t {
     WHO_AM_I = 0x75,
+    PWR_MGMT0 = 0x4e,
+    GYRO_CONFIG0 = 0x4f,
+    ACCEL_CONFIG0 = 0x50,
+    TEMP_DATA1 = 0x1d,
+    TEMP_DATA0 = 0x1e,
+    ACCEL_DATA_X1 = 0x1f,
+    ACCEL_DATA_X0 = 0x20,
+    ACCEL_DATA_Y1 = 0x21,
+    ACCEL_DATA_Y0 = 0x22,
+    ACCEL_DATA_Z1 = 0x23,
+    ACCEL_DATA_Z0 = 0x24,
+    GYRO_DATA_X1 = 0x25,
+    GYRO_DATA_X0 = 0x26,
+    GYRO_DATA_Y1 = 0x27,
+    GYRO_DATA_Y0 = 0x28,
+    GYRO_DATA_Z1 = 0x29,
+    GYRO_DATA_Z0 = 0x2a,
+    TMST_FSYNCH = 0x2b,
+    TMST_FSYNCL = 0x2c
   };
 
   ICM42605PSensor(LoggerPort *logger, gpio_num_t SCLPin, gpio_num_t SDAPin,
@@ -58,11 +85,18 @@ private:
   i2c_master_bus_handle_t busHandle;
   i2c_master_dev_handle_t deviceHandle;
 
+  std::atomic<uint32_t> nextSeq{0};
+
   bool initializeI2CBus();
   bool addSensorToI2CBus();
   bool testConnection();
   bool configureSensor();
-  bool configurePowerMode();
 
-  bool readRegister(const uint8_t address, uint8_t *valueBuffer);
+  template <std::size_t N>
+  bool readRegisters(const uint8_t startAddress,
+                     std::array<uint8_t, N> &outputBuffer);
+  bool writeRegister(const uint8_t address, const uint8_t value);
+  int16_t toInt16(const uint8_t msb, const uint8_t lsb);
+  uint32_t getNextSeq();
+  void resetNextSeq();
 };

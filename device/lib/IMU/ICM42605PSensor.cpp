@@ -1,7 +1,4 @@
 #include "ICM42605PSensor.hpp"
-#include <array>
-#include <cstddef>
-#include <cstdint>
 
 ICM42605PSensor::ICM42605PSensor(LoggerPort *logger, gpio_num_t SCLPin,
                                  gpio_num_t SDAPin, gpio_num_t INTPin,
@@ -66,25 +63,13 @@ bool ICM42605PSensor::initializeI2CBus() {
   // shorter than 7 * clockPeriod will be ignored.
   masterBusConfig.glitch_ignore_cnt = 7;
   masterBusConfig.flags.enable_internal_pullup = true;
-  esp_err_t result = i2c_new_master_bus(&masterBusConfig, &this->busHandle);
 
-  switch (result) {
-  case ESP_OK:
-    this->logger->info("I2C bus initialized successfully.");
-    break;
-  case ESP_ERR_INVALID_ARG:
-    this->logger->error("Invalid argument provided for I2C bus.");
-    return false;
-  case ESP_ERR_NO_MEM:
-    this->logger->error("Not enough memory for I2C bus.");
-    return false;
-  case ESP_ERR_NOT_FOUND:
-    this->logger->error("No remaining I2C bus found.");
-    return false;
-  default:
-    this->logger->error("Unknown error during I2C bus initialization.");
-    return false;
-  }
+  RETURN_FALSE_ON_ESP_ERROR(
+      i2c_new_master_bus(&masterBusConfig, &this->busHandle), this->logger,
+      "Failed to initialize I2C bus");
+
+  this->logger->debug("I2C bus initialized successfully.");
+
   return true;
 }
 
@@ -96,24 +81,13 @@ bool ICM42605PSensor::addSensorToI2CBus() {
   deviceConfig.device_address = ICM42605PSensor::DEVICE_ADDRESS;
   deviceConfig.scl_speed_hz = this->clockSpeedHz;
 
-  esp_err_t result = i2c_master_bus_add_device(this->busHandle, &deviceConfig,
-                                               &this->deviceHandle);
+  RETURN_FALSE_ON_ESP_ERROR(i2c_master_bus_add_device(this->busHandle,
+                                                      &deviceConfig,
+                                                      &this->deviceHandle),
+                            this->logger, "Failed to add sensor to I2C bus");
 
-  switch (result) {
-  case ESP_OK:
-    this->logger->info("Sensor added to I2C bus successfully.");
-    break;
-  case ESP_ERR_INVALID_ARG:
-    this->logger->error(
-        "Invalid argument provided for adding sensor to I2C bus.");
-    return false;
-  case ESP_ERR_NO_MEM:
-    this->logger->error("Not enough memory to add sensor to I2C bus.");
-    return false;
-  default:
-    this->logger->error("Unknown error during adding sensor to I2C bus.");
-    return false;
-  }
+  this->logger->debug("Sensor added to I2C bus successfully.");
+
   return true;
 }
 
@@ -246,13 +220,20 @@ std::optional<IMUSample> ICM42605PSensor::readSync() {
   const float accelSlope = (2.0 * g) / 32768.0;
   const float gyroSlope = (250.0) / 32768.0;
 
-  return IMUSample{.a{.x = rawAccelX * accelSlope,
+  IMUSample sample{.a{.x = rawAccelX * accelSlope,
                       .y = rawAccelY * accelSlope,
                       .z = rawAccelZ * accelSlope},
                    .w{.roll = rawGyroRoll * gyroSlope,
                       .pitch = rawGyroPitch * gyroSlope,
                       .yaw = rawGyroYaw * gyroSlope},
                    .seq = this->getNextSeq()};
+
+  this->logger->debug("Sync read: a=<%.3f, %.3f, %.3f> m/s2, "
+                      "w=<%.3f, %.3f, %.3f> deg/s, seq=%lld",
+                      sample.a.x, sample.a.y, sample.a.z, sample.w.roll,
+                      sample.w.pitch, sample.w.yaw, sample.seq);
+
+  return sample;
 }
 
 // TODO: implement
@@ -277,19 +258,8 @@ bool ICM42605PSensor::readRegisters(const uint8_t startAddress,
       outputBuffer.data(), outputBuffer.size(),
       ICM42605PSensor::TRANSACTION_TIMEOUT_MS);
 
-  switch (result) {
-  case ESP_OK:
-    break;
-  case ESP_ERR_INVALID_ARG:
-    this->logger->error("Invalid argument provided for I2C transaction.");
-    return false;
-  case ESP_ERR_TIMEOUT:
-    this->logger->error("I2C transaction timed out.");
-    return false;
-  default:
-    this->logger->error("Unknown error during I2C transaction: %d", result);
-    return false;
-  }
+  RETURN_FALSE_ON_ESP_ERROR(result, this->logger,
+                            "I2C read transaction failed");
   return true;
 }
 
@@ -301,19 +271,8 @@ bool ICM42605PSensor::writeRegister(const uint8_t address,
       i2c_master_transmit(this->deviceHandle, data.data(), data.size(),
                           ICM42605PSensor::TRANSACTION_TIMEOUT_MS);
 
-  switch (result) {
-  case ESP_OK:
-    break;
-  case ESP_ERR_INVALID_ARG:
-    this->logger->error("Invalid argument provided for I2C transaction.");
-    return false;
-  case ESP_ERR_TIMEOUT:
-    this->logger->error("I2C transaction timed out.");
-    return false;
-  default:
-    this->logger->error("Unknown error during I2C transaction: %d", result);
-    return false;
-  }
+  RETURN_FALSE_ON_ESP_ERROR(result, this->logger,
+                            "I2C write transaction failed");
   return true;
 }
 

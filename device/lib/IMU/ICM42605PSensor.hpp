@@ -1,9 +1,13 @@
 #pragma once
 #include "driver/i2c_master.h"
 #include <Constants.hpp>
+#include <ErrorMacros.hpp>
 #include <IMUSensorPort.hpp>
 #include <LoggerPort.hpp>
+#include <array>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <ports/ESP-IDF/ESPIDFPort.hpp>
@@ -40,7 +44,7 @@ public:
   static std::unique_ptr<ICM42605PSensor>
   create(LoggerPort *logger, gpio_num_t SCLPin = GPIO_NUM_6,
          gpio_num_t SDAPin = GPIO_NUM_5, gpio_num_t INTPin = GPIO_NUM_4,
-         uint32_t clockSpeedHz = 100000);
+         uint32_t clockSpeedHz = 400000);
   ~ICM42605PSensor() override;
 
   std::optional<IMUSample> readSync() override;
@@ -51,7 +55,7 @@ public:
 private:
   static constexpr uint8_t DEVICE_ADDRESS =
       0x68; // 110100 + 0 (slave address + AD0 low)
-  static constexpr uint32_t TRANSACTION_TIMEOUT_MS = -1; // 100;
+  static constexpr int32_t TRANSACTION_TIMEOUT_MS = -1; // 100;
 
   enum Registers : uint8_t {
     WHO_AM_I = 0x75,

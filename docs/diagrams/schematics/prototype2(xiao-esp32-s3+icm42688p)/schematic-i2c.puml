@@ -8,16 +8,18 @@ left to right direction
 ' Rectangular lines with 90 degree corners
 skinparam linetype ortho
 ' Space between components
-skinparam nodesep 75 
-skinparam ranksep 75
+skinparam nodesep 100
+skinparam ranksep 100
 
 
 package "Enclosure" {
     package "Internal (protoboard)" {
         component "RF antenna" as antenna
         component "800mAh 3.7V LiPo Battery" as battery
-        component "\nXIAO ESP32 S3 Plus\n" as microcontroller
-        component "\nICM-42688-P\n" as sensor
+        component "\n\n\nXIAO ESP32 S3 Plus\n\n\n" as microcontroller
+        component "\nICM-42605-P\n" as sensor
+        component "GND star" as gnd
+        component "VCC star" as vcc
     }
     package "Surface-visible" {
         component "On/Off Switch" as switch 
@@ -37,20 +39,25 @@ note left of microcontroller
 end note
 
 ' Microcontroller + IMU
-microcontroller "D3" -- "INT" sensor 
-microcontroller "D4 (SDA)" -- "SDA" sensor
-microcontroller "D5 (SCL)" -- "SCL" sensor
-microcontroller "3V3" -- "VCC" sensor
-microcontroller "GND" -- "GND" sensor
+microcontroller "GPIO4" -- "INT" sensor 
+microcontroller "GPIO5 (SDA)" -- "SDA" sensor
+vcc -- "SDA" sensor: 1kΩ resistor
+microcontroller "GPIO6 (SCL)" -- "SCL" sensor
+vcc -- "SCL" sensor: 1kΩ resistor
+microcontroller "3V3" -- vcc
+vcc -- "VCC" sensor
+microcontroller "GND" -- gnd
+sensor "GND" -- gnd
+sensor "AD0" -- gnd
 
 "Flashing/charging USB C" -down-> microcontroller
 
 ' Movement recording
-button "(+)" -right- "3V3" microcontroller
-button "(-)" -right- "D0" microcontroller
-microcontroller "D0" -right- "GND" microcontroller: 10kΩ resistor
-led "(+)" -right- "D1" microcontroller: 220Ω resistor
-led "(-)" -right- "GND" microcontroller
+button "(+)" -right- vcc
+button "(-)" -right- "GPIO1" microcontroller
+microcontroller "GPIO1" -right- gnd: 10kΩ resistor
+led "(+)" -right- "GPIO2" microcontroller: 220Ω resistor
+led "(-)" -right- gnd
 
 ' BLE 
 microcontroller "U.FL" -left- antenna

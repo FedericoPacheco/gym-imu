@@ -1,10 +1,39 @@
 #include "ICM42605PSensor.hpp"
 
-ICM42605PSensor::ICM42605PSensor(LoggerPort *logger, gpio_num_t SCLPin,
-                                 gpio_num_t SDAPin, gpio_num_t INTPin,
-                                 uint32_t clockSpeedHz)
-    : logger(logger), SCLPin(SCLPin), SDAPin(SDAPin), INTPin(INTPin),
-      clockSpeedHz(clockSpeedHz), busHandle(nullptr), deviceHandle(nullptr) {}
+// -----------------------------------------------------------------------------------
+// Public methods
+
+std::unique_ptr<ICM42605PSensor>
+ICM42605PSensor::create(LoggerPort *logger,
+                        std::unique_ptr<NotificationRunner> runner,
+                        gpio_num_t SCLPin, gpio_num_t SDAPin, gpio_num_t INTPin,
+                        uint32_t clockSpeedHz) {
+
+  if (!logger)
+    return nullptr;
+  if (!runner)
+    return nullptr;
+
+  std::unique_ptr<ICM42605PSensor> imu(new (std::nothrow) ICM42605PSensor(
+      logger, std::move(runner), SCLPin, SDAPin, INTPin, clockSpeedHz));
+  if (!imu)
+    return nullptr;
+
+  if (!imu->initializeI2CBus())
+    return nullptr;
+  if (!imu->addSensorToI2CBus())
+    return nullptr;
+  if (!imu->testConnection())
+    return nullptr;
+  if (!imu->startTask())
+    return nullptr;
+  if (!imu->configureInterrupts())
+    return nullptr;
+  if (!imu->configureSensor())
+    return nullptr;
+
+  return imu;
+}
 
 ICM42605PSensor::~ICM42605PSensor() {
   this->logger->info("Shutting down ICM42605P sensor.");
@@ -23,33 +52,82 @@ ICM42605PSensor::~ICM42605PSensor() {
     }
   }
 
+  if (this->runner) {
+    this->runner->stop();
+  }
+
+  gpioRemoveISRHandler(this->INTPin);
+
   this->logger->info("ICM42605P sensor shut down successfully.");
 }
 
-std::unique_ptr<ICM42605PSensor>
-ICM42605PSensor::create(LoggerPort *logger, gpio_num_t SCLPin,
-                        gpio_num_t SDAPin, gpio_num_t INTPin,
-                        uint32_t clockSpeedHz) {
+std::optional<IMUSample> ICM42605PSensor::readSync() {
+  /*
+  Trick: The registers are contiguous, so perform one big burst read instead of
+  performing sequential I2C transactions to read each temp/accel/gyro register.
+  Problem: Risk of reading inconsistent data due to the sensor updating its
+  registers in the middle. This issue is more likely if the clock speed is low
+  and the ODR is high (BE CAREFUL!).
+  */
 
-  if (!logger)
-    return nullptr;
+  std::array<uint8_t, 12> imuSampleBuffer;
+  if (!this->readRegisters(ICM42605PSensor::Registers::ACCEL_DATA_X1,
+                           imuSampleBuffer)) {
+    this->logger->error("Failed to read accel/gyro/timestamp registers.");
+    return std::nullopt;
+  }
 
-  std::unique_ptr<ICM42605PSensor> imu(new (std::nothrow) ICM42605PSensor(
-      logger, SCLPin, SDAPin, INTPin, clockSpeedHz));
-  if (!imu)
-    return nullptr;
+  const auto rawAccelX = this->toInt16(imuSampleBuffer[0], imuSampleBuffer[1]);
+  const auto rawAccelY = this->toInt16(imuSampleBuffer[2], imuSampleBuffer[3]);
+  const auto rawAccelZ = this->toInt16(imuSampleBuffer[4], imuSampleBuffer[5]);
+  const auto rawGyroRoll =
+      this->toInt16(imuSampleBuffer[6], imuSampleBuffer[7]);
+  const auto rawGyroPitch =
+      this->toInt16(imuSampleBuffer[8], imuSampleBuffer[9]);
+  const auto rawGyroYaw =
+      this->toInt16(imuSampleBuffer[10], imuSampleBuffer[11]);
 
-  if (!imu->initializeI2CBus())
-    return nullptr;
-  if (!imu->addSensorToI2CBus())
-    return nullptr;
-  if (!imu->testConnection())
-    return nullptr;
-  if (!imu->configureSensor())
-    return nullptr;
+  /*
+  Resolution: 16 bits
+  Integer scale: from [-2**15, 2**15) = [-32768, 32768)
+  Conversion: rawValue / 32768.0 * fullScale (e.g. 2g, 250 dps)
+  */
+  const float accelSlope = (2.0 * g) / 32768.0;
+  const float gyroSlope = (250.0) / 32768.0;
 
-  return imu;
+  IMUSample sample{.a{.x = rawAccelX * accelSlope,
+                      .y = rawAccelY * accelSlope,
+                      .z = rawAccelZ * accelSlope},
+                   .w{.roll = rawGyroRoll * gyroSlope,
+                      .pitch = rawGyroPitch * gyroSlope,
+                      .yaw = rawGyroYaw * gyroSlope},
+                   .seq = this->getNextSeq()};
+
+  this->logger->debug("Sync read: a=<%.3f, %.3f, %.3f> m/s2, "
+                      "w=<%.3f, %.3f, %.3f> deg/s, seq=%lld",
+                      sample.a.x, sample.a.y, sample.a.z, sample.w.roll,
+                      sample.w.pitch, sample.w.yaw, sample.seq);
+
+  return sample;
 }
+
+// TODO: implement
+std::optional<IMUSample> ICM42605PSensor::readAsync() { return std::nullopt; }
+// TODO: implement
+void ICM42605PSensor::beginAsync() {}
+// TODO: implement
+void ICM42605PSensor::requestStopAsync() {}
+
+// -----------------------------------------------------------------------------------
+// Private methods
+
+ICM42605PSensor::ICM42605PSensor(LoggerPort *logger,
+                                 std::unique_ptr<NotificationRunner> runner,
+                                 gpio_num_t SCLPin, gpio_num_t SDAPin,
+                                 gpio_num_t INTPin, uint32_t clockSpeedHz)
+    : logger(logger), runner(std::move(runner)), SCLPin(SCLPin), SDAPin(SDAPin),
+      INTPin(INTPin), clockSpeedHz(clockSpeedHz), busHandle(nullptr),
+      deviceHandle(nullptr) {}
 
 bool ICM42605PSensor::initializeI2CBus() {
   this->logger->debug("Initializing I2C bus.");
@@ -123,17 +201,50 @@ bool ICM42605PSensor::testConnection() {
   return true;
 }
 
+bool ICM42605PSensor::startTask() {
+  this->logger->debug("Setting up runner for async reading");
+
+  bool didStart = this->runner->start(ICM42605PSensor::onReadTaskNotification,
+                                      static_cast<void *>(this));
+  if (!didStart) {
+    this->logger->error("Failed to start read runner");
+    return false;
+  }
+  return true;
+}
+
+bool ICM42605PSensor::configureInterrupts() {
+  const gpio_config_t pinConfig{.pin_bit_mask = 1ULL << this->INTPin,
+                                .mode = GPIO_MODE_INPUT,
+                                .pull_up_en = GPIO_PULLUP_ENABLE,
+                                .pull_down_en = GPIO_PULLDOWN_DISABLE,
+                                .intr_type = GPIO_INTR_NEGEDGE};
+
+  RETURN_FALSE_ON_ESP_ERROR(gpioSetConfig(&pinConfig), this->logger,
+                            "GPIO config failed");
+
+  RETURN_FALSE_ON_ESP_ERROR(
+      gpioAddISRHandler(this->INTPin, ICM42605PSensor::isrHandler, this),
+      this->logger, "ISR handler add failed");
+
+  return true;
+}
+
 bool ICM42605PSensor::configureSensor() {
-  // See in datasheet: 12.6 Register values modification
+  /*
+  See in datasheet:
+    12.5. INT_ASYNC_RESET configuration
+    12.6 Register values modification
+  */
 
   /*
   Summary: turn off sensors
   Bits:
-  7,6: 00 (reserved)
-  5:    1 (temperature sensor disabled)
-  4:    0 (RC oscillator off when gyro/accel are off)
-  3,2: 00 (gyro powered off)
-  1,0: 00 (accel powered off)
+    7,6: 00 (reserved)
+    5:    1 (temperature sensor disabled)
+    4:    0 (RC oscillator off when gyro/accel are off)
+    3,2: 00 (gyro powered off)
+    1,0: 00 (accel powered off)
   */
   if (!this->writeRegister(ICM42605PSensor::Registers::PWR_MGMT0, 0b00100000)) {
     this->logger->error("Failed to write to PWR_MGMT0 register.");
@@ -143,9 +254,9 @@ bool ICM42605PSensor::configureSensor() {
   /*
   Summary: configure gyro scale and "register refresh rate"
   Bits:
-  7,6,5:    011 (gyro full-scale = ±250 dps)
-  4:          0 (reserved)
-  3,2,1,0: 0110 (output data rate (ODR) = 1kHz)
+    7,6,5:    011 (gyro full-scale = ±250 dps)
+    4:          0 (reserved)
+    3,2,1,0: 0110 (output data rate (ODR) = 1kHz)
   */
   if (!this->writeRegister(ICM42605PSensor::Registers::GYRO_CONFIG0,
                            0b01100110)) {
@@ -156,9 +267,9 @@ bool ICM42605PSensor::configureSensor() {
   /*
   Summary: configure accel scale and "register refresh rate"
   Bits:
-  7,6,5:    011 (accel full-scale = ±2 g)
-  4:          0 (reserved)
-  3,2,1,0: 0110 (output data rate = 1kHz)
+    7,6,5:    011 (accel full-scale = ±2 g)
+    4:          0 (reserved)
+    3,2,1,0: 0110 (output data rate = 1kHz)
   */
   if (!this->writeRegister(ICM42605PSensor::Registers::ACCEL_CONFIG0,
                            0b01100110)) {
@@ -167,13 +278,96 @@ bool ICM42605PSensor::configureSensor() {
   }
 
   /*
+  INT_CONFIG defaults are fine for now:
+  - Pulsed: interrupt is a brief spike rather than staying asserted
+  - Open drain: the sensor can pull the pin low, but releases it when not
+  asserting the interrupt instead of driving it high (requires pull-up resistor)
+  - Active low: the interrupt is asserted when the pin is low
+  */
+
+  /*
+  Summary: allow INT1/INT2 operation
+  Bits:
+    7:          0 (reserved)
+    6,5:       00 (default, longer pulse/de-assertion durations for ODR < 4kHz)
+    4:          0 (proper pin operation)
+    3,2,1,0: 0000 (reserved)
+  */
+  if (!this->writeRegister(ICM42605PSensor::Registers::INT_CONFIG1,
+                           0b00000000)) {
+    this->logger->error("Failed to write to INT_CONFIG1 register.");
+    return false;
+  }
+
+  /*
+  Summary: define invalid sample value and fifo count format
+  Bits:
+    7:    0 (invalid sample value = -32768)
+    6:    1 (fifo count reported in records/packets)
+    5:    1 (default, big endian fifo count)
+    4:    0 (default, big endian sensor data)
+    3,2: 00 (reserved)
+    1,0: 10 (disable SPI)
+  */
+  if (!this->writeRegister(ICM42605PSensor::Registers::INTF_CONFIG0,
+                           0b01100010)) {
+    this->logger->error("Failed to write to INTF_CONFIG0 register.");
+    return false;
+  }
+
+  /*
+  Summary: configure write behavior to FIFO
+  Bits:
+    7,6:             01 (overwrite old packets if FIFO is full)
+    5,4,3,2,1,0: 000000 (reserved)
+  */
+  if (!this->writeRegister(ICM42605PSensor::Registers::FIFO_CONFIG,
+                           0b01000000)) {
+    this->logger->error("Failed to write to FIFO_CONFIG register.");
+    return false;
+  }
+
+  /*
+  Summary: configure FIFO read behavior, watermark interrupt and
+  packet structure
+  Bits:
+    7:  0 (reserved)
+    6:  1 (partial reads enabled)
+    5:  1 (trigger interrupt when packetCount >= watermark)
+    4:  0 (reserved)
+    3:  0 (frame syncronization ("FSYNC") disabled)
+    2:  1 (save temperature data)
+    1:  1 (save gyro data)
+    0:  1 (save accel data)
+  */
+  if (!this->writeRegister(ICM42605PSensor::Registers::FIFO_CONFIG1,
+                           0b01100111)) {
+    this->logger->error("Failed to write to FIFO_CONFIG1 register.");
+    return false;
+  }
+
+  /*
+  Summary: set upper and lower bytes of FIFO watermark
+  Packet size: 16 bytes
+  Queue capacity: (2048-16*2)/16 = 126 packets (1.26s of data at 100 Hz sampling
+  rate)
+  Chosen value: ceil(1/3 * 126) = 42 (0x002a)
+  */
+  if (!this->writeRegister(ICM42605PSensor::Registers::FIFO_CONFIG2, 0x2a) ||
+      !this->writeRegister(ICM42605PSensor::Registers::FIFO_CONFIG3, 0x00)) {
+    this->logger->error("Failed to write to FIFO watermark registers "
+                        "(FIFO_CONFIG2/FIFO_CONFIG3).");
+    return false;
+  }
+
+  /*
   Summary: turn on sensors in low noise mode
   Bits:
-  7,6: 00 (reserved)
-  5:    0 (temperature sensor enabled)
-  4:    0 (RC oscillator off when gyro/accel are off)
-  3,2: 11 (gyro in low noise mode)
-  1,0: 11 (accel in low noise mode)
+    7,6: 00 (reserved)
+    5:    0 (temperature sensor enabled)
+    4:    0 (RC oscillator off when gyro/accel are off)
+    3,2: 11 (gyro in low noise mode)
+    1,0: 11 (accel in low noise mode)
   */
   if (!this->writeRegister(ICM42605PSensor::Registers::PWR_MGMT0, 0b00001111)) {
     this->logger->error("Failed to write to PWR_MGMT0 register.");
@@ -186,71 +380,38 @@ bool ICM42605PSensor::configureSensor() {
   return true;
 }
 
-std::optional<IMUSample> ICM42605PSensor::readSync() {
-  /*
-  Trick: The registers are contiguous, so perform one big burst read instead of
-  performing sequential I2C transactions to read each temp/accel/gyro register.
-  Problem: Risk of reading inconsistent data due to the sensor updating its
-  registers in the middle. This issue is more likely if the clock speed is low
-  and the ODR is high (BE CAREFUL!).
-  */
-
-  std::array<uint8_t, 12> imuSampleBuffer;
-  if (!this->readRegisters(ICM42605PSensor::Registers::ACCEL_DATA_X1,
-                           imuSampleBuffer)) {
-    this->logger->error("Failed to read accel/gyro/timestamp registers.");
-    return std::nullopt;
-  }
-
-  const auto rawAccelX = this->toInt16(imuSampleBuffer[0], imuSampleBuffer[1]);
-  const auto rawAccelY = this->toInt16(imuSampleBuffer[2], imuSampleBuffer[3]);
-  const auto rawAccelZ = this->toInt16(imuSampleBuffer[4], imuSampleBuffer[5]);
-  const auto rawGyroRoll =
-      this->toInt16(imuSampleBuffer[6], imuSampleBuffer[7]);
-  const auto rawGyroPitch =
-      this->toInt16(imuSampleBuffer[8], imuSampleBuffer[9]);
-  const auto rawGyroYaw =
-      this->toInt16(imuSampleBuffer[10], imuSampleBuffer[11]);
-
-  /*
-  Resolution: 16 bits
-  Integer scale: from [-2**15, 2**15) = [-32768, 32768)
-  Conversion: rawValue / 32768.0 * fullScale (e.g. 2g, 250 dps)
-  */
-  const float accelSlope = (2.0 * g) / 32768.0;
-  const float gyroSlope = (250.0) / 32768.0;
-
-  IMUSample sample{.a{.x = rawAccelX * accelSlope,
-                      .y = rawAccelY * accelSlope,
-                      .z = rawAccelZ * accelSlope},
-                   .w{.roll = rawGyroRoll * gyroSlope,
-                      .pitch = rawGyroPitch * gyroSlope,
-                      .yaw = rawGyroYaw * gyroSlope},
-                   .seq = this->getNextSeq()};
-
-  this->logger->debug("Sync read: a=<%.3f, %.3f, %.3f> m/s2, "
-                      "w=<%.3f, %.3f, %.3f> deg/s, seq=%lld",
-                      sample.a.x, sample.a.y, sample.a.z, sample.w.roll,
-                      sample.w.pitch, sample.w.yaw, sample.seq);
-
-  return sample;
+void IRAM_ATTR ICM42605PSensor::isrHandler(void *arg) {
+  ICM42605PSensor *self = static_cast<ICM42605PSensor *>(arg);
+  if (self && self->runner)
+    self->runner->notifyFromISR();
 }
 
-// TODO: implement
-std::optional<IMUSample> ICM42605PSensor::readAsync() { return std::nullopt; }
-// TODO: implement
-void ICM42605PSensor::beginAsync() {}
-// TODO: implement
-void ICM42605PSensor::requestStopAsync() {}
+void ICM42605PSensor::onReadTaskNotification(void *arg,
+                                             uint32_t notificationValue) {
+  ICM42605PSensor *self = static_cast<ICM42605PSensor *>(arg);
+  if (!self)
+    return;
 
-// When multiple registers are read, the sensor auto-increments the register
-// address, allowing for a burst read.
+  self->logger->debug("Notification received!");
+}
+
+inline uint32_t ICM42605PSensor::getNextSeq() {
+  // Returns the value before the increment
+  return this->nextSeq.fetch_add(1, std::memory_order_relaxed);
+}
+inline void ICM42605PSensor::resetNextSeq() {
+  this->nextSeq.store(0, std::memory_order_relaxed);
+}
+
 template <std::size_t N>
 bool ICM42605PSensor::readRegisters(const uint8_t startAddress,
                                     std::array<uint8_t, N> &outputBuffer) {
-  if (outputBuffer.empty()) {
+
+  // When multiple registers are read, the sensor auto-increments the register
+  // address, allowing for a burst read.
+
+  if (outputBuffer.empty())
     return false;
-  }
 
   const std::array<uint8_t, 1> addressBuffer = {startAddress};
   const esp_err_t result = i2c_master_transmit_receive(
@@ -279,12 +440,4 @@ bool ICM42605PSensor::writeRegister(const uint8_t address,
 inline int16_t ICM42605PSensor::toInt16(const uint8_t msb, const uint8_t lsb) {
   return static_cast<int16_t>((static_cast<uint16_t>(msb) << 8) |
                               static_cast<uint16_t>(lsb));
-}
-
-inline uint32_t ICM42605PSensor::getNextSeq() {
-  // Returns the value before the increment
-  return this->nextSeq.fetch_add(1, std::memory_order_relaxed);
-}
-inline void ICM42605PSensor::resetNextSeq() {
-  this->nextSeq.store(0, std::memory_order_relaxed);
 }

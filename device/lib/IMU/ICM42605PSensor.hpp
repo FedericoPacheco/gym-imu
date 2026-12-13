@@ -4,6 +4,7 @@
 #include <ErrorMacros.hpp>
 #include <IMUSensorPort.hpp>
 #include <LoggerPort.hpp>
+#include <NotificationRunner.hpp>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -39,12 +40,16 @@ Espressif docs:
 https://docs.espressif.com/projects/esp-idf/en/release-v5.5/esp32s3/api-reference/peripherals/i2c.html
 */
 
+// TODO: complete onReadTaskNotification() and push samples to pipe
+// TODO: include state machine and coordinator logic
+// TODO: tweak FIFO watermark for performance
+
 class ICM42605PSensor : public IMUSensorPort {
 public:
   static std::unique_ptr<ICM42605PSensor>
-  create(LoggerPort *logger, gpio_num_t SCLPin = GPIO_NUM_6,
-         gpio_num_t SDAPin = GPIO_NUM_5, gpio_num_t INTPin = GPIO_NUM_4,
-         uint32_t clockSpeedHz = 400000);
+  create(LoggerPort *logger, std::unique_ptr<NotificationRunner> runner,
+         gpio_num_t SCLPin = GPIO_NUM_6, gpio_num_t SDAPin = GPIO_NUM_5,
+         gpio_num_t INTPin = GPIO_NUM_4, uint32_t clockSpeedHz = 400000);
   ~ICM42605PSensor() override;
 
   std::optional<IMUSample> readSync() override;
@@ -62,6 +67,14 @@ private:
     PWR_MGMT0 = 0x4e,
     GYRO_CONFIG0 = 0x4f,
     ACCEL_CONFIG0 = 0x50,
+    INT_CONFIG = 0x14,
+    INT_CONFIG1 = 0x63,
+    INT_CONFIG2 = 0x64,
+    INTF_CONFIG0 = 0x4c,
+    FIFO_CONFIG = 0x15,
+    FIFO_CONFIG1 = 0x5f,
+    FIFO_CONFIG2 = 0x60,
+    FIFO_CONFIG3 = 0x61,
     TEMP_DATA1 = 0x1d,
     TEMP_DATA0 = 0x1e,
     ACCEL_DATA_X1 = 0x1f,
@@ -76,14 +89,15 @@ private:
     GYRO_DATA_Y0 = 0x28,
     GYRO_DATA_Z1 = 0x29,
     GYRO_DATA_Z0 = 0x2a,
-    TMST_FSYNCH = 0x2b,
-    TMST_FSYNCL = 0x2c
   };
 
-  ICM42605PSensor(LoggerPort *logger, gpio_num_t SCLPin, gpio_num_t SDAPin,
-                  gpio_num_t INTPin, uint32_t clockSpeedHz);
+  ICM42605PSensor(LoggerPort *logger,
+                  std::unique_ptr<NotificationRunner> runner, gpio_num_t SCLPin,
+                  gpio_num_t SDAPin, gpio_num_t INTPin, uint32_t clockSpeedHz);
 
   LoggerPort *logger;
+  std::unique_ptr<NotificationRunner> runner;
+
   gpio_num_t SCLPin, SDAPin, INTPin;
   uint32_t clockSpeedHz;
   i2c_master_bus_handle_t busHandle;
@@ -91,16 +105,26 @@ private:
 
   std::atomic<uint32_t> nextSeq{0};
 
+  // Initialization
   bool initializeI2CBus();
   bool addSensorToI2CBus();
   bool testConnection();
+  bool startTask();
+  bool configureInterrupts();
   bool configureSensor();
 
+  // Async FIFO reads
+  static void IRAM_ATTR isrHandler(void *arg);
+  static void onReadTaskNotification(void *arg, uint32_t notificationValue);
+
+  // State helpers
+  uint32_t getNextSeq();
+  void resetNextSeq();
+
+  // Communication helpers
   template <std::size_t N>
   bool readRegisters(const uint8_t startAddress,
                      std::array<uint8_t, N> &outputBuffer);
   bool writeRegister(const uint8_t address, const uint8_t value);
   int16_t toInt16(const uint8_t msb, const uint8_t lsb);
-  uint32_t getNextSeq();
-  void resetNextSeq();
 };

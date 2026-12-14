@@ -52,6 +52,8 @@ ICM42605PSensor::~ICM42605PSensor() {
     }
   }
 
+  gpioIntrDisable(this->INTPin);
+
   if (this->runner) {
     this->runner->stop();
   }
@@ -113,10 +115,19 @@ std::optional<IMUSample> ICM42605PSensor::readSync() {
 
 // TODO: implement
 std::optional<IMUSample> ICM42605PSensor::readAsync() { return std::nullopt; }
-// TODO: implement
-void ICM42605PSensor::beginAsync() {}
-// TODO: implement
-void ICM42605PSensor::requestStopAsync() {}
+
+void ICM42605PSensor::beginAsync() {
+  this->logger->info("Starting async reading");
+  gpioIntrEnable(this->INTPin);
+  this->enableFIFO();
+}
+
+void ICM42605PSensor::requestStopAsync() {
+  this->logger->info("Stopping async reading");
+  this->disableFIFO();
+  gpioIntrDisable(this->INTPin);
+  this->runner->notify();
+}
 
 // -----------------------------------------------------------------------------------
 // Private methods
@@ -252,27 +263,27 @@ bool ICM42605PSensor::configureSensor() {
   }
 
   /*
-  Summary: configure gyro scale and "register refresh rate"
+  Summary: configure gyro scale and output data rate ("register refresh rate")
   Bits:
     7,6,5:    011 (gyro full-scale = ±250 dps)
     4:          0 (reserved)
-    3,2,1,0: 0110 (output data rate (ODR) = 1kHz)
+    3,2,1,0: 1000 (output data rate (ODR) = 100Hz)
   */
   if (!this->writeRegister(ICM42605PSensor::Registers::GYRO_CONFIG0,
-                           0b01100110)) {
+                           0b01101000)) {
     this->logger->error("Failed to write to GYRO_CONFIG0 register.");
     return false;
   }
 
   /*
-  Summary: configure accel scale and "register refresh rate"
+  Summary: configure accel scale and output data rate ("register refresh rate")
   Bits:
     7,6,5:    011 (accel full-scale = ±2 g)
     4:          0 (reserved)
-    3,2,1,0: 0110 (output data rate = 1kHz)
+    3,2,1,0: 1000 (output data rate = 100Hz)
   */
   if (!this->writeRegister(ICM42605PSensor::Registers::ACCEL_CONFIG0,
-                           0b01100110)) {
+                           0b01101000)) {
     this->logger->error("Failed to write to ACCEL_CONFIG0 register.");
     return false;
   }
@@ -286,16 +297,22 @@ bool ICM42605PSensor::configureSensor() {
   */
 
   /*
-  Summary: allow INT1/INT2 operation
+  Summary: enable interrupts for FIFO events on INT1 pin
   Bits:
-    7:          0 (reserved)
-    6,5:       00 (default, longer pulse/de-assertion durations for ODR < 4kHz)
-    4:          0 (proper pin operation)
-    3,2,1,0: 0000 (reserved)
+  7: 0 (reserved)
+  6: 0 (disable frame syncronization interrupt)
+  5: 0 (disable PLL (phase locked loop) ready interrupt i.e. interrupt when
+  clock is stable)
+  4: 0 (disable reset interrupt)
+  3: 0 (disable data ready on registers interrupt)
+  2: 1 (enable FIFO threshold interrupt)
+  1: 1 (enable FIFO full interrupt)
+  0: 0 (disable UI AGC (automatic gain control) ready interrupt i.e. interrupt
+  when sensor begins producing good measurements)
   */
-  if (!this->writeRegister(ICM42605PSensor::Registers::INT_CONFIG1,
-                           0b00000000)) {
-    this->logger->error("Failed to write to INT_CONFIG1 register.");
+  if (!this->writeRegister(ICM42605PSensor::Registers::INT_SOURCE0,
+                           0b00000110)) {
+    this->logger->error("Failed to write to INT_SOURCE0 register.");
     return false;
   }
 
@@ -316,7 +333,7 @@ bool ICM42605PSensor::configureSensor() {
   }
 
   /*
-  Summary: configure write behavior to FIFO
+  Summary: configure FIFO write behavior
   Bits:
     7,6:             01 (overwrite old packets if FIFO is full)
     5,4,3,2,1,0: 000000 (reserved)
@@ -328,20 +345,23 @@ bool ICM42605PSensor::configureSensor() {
   }
 
   /*
-  Summary: configure FIFO read behavior, watermark interrupt and
-  packet structure
+  Summary: configure FIFO read behavior and watermark interrupt
   Bits:
     7:  0 (reserved)
     6:  1 (partial reads enabled)
     5:  1 (trigger interrupt when packetCount >= watermark)
     4:  0 (reserved)
     3:  0 (frame syncronization ("FSYNC") disabled)
-    2:  1 (save temperature data)
-    1:  1 (save gyro data)
-    0:  1 (save accel data)
+    2:  0 (don't save temperature data)
+    1:  0 (don't save gyro data)
+    0:  0 (don't save accel data)
+  Note: temperature/gyro/accel data storage in FIFO is enabled later by calling
+  enableFIFO(). Despite streaming being enabled, data is not stored as indicated
+  in the section 6.2. FIFO header: "Note at least HEADER_ACCEL or HEADER_GYRO
+  must be set for a sensor data packet to be set."
   */
   if (!this->writeRegister(ICM42605PSensor::Registers::FIFO_CONFIG1,
-                           0b01100111)) {
+                           0b01100000)) {
     this->logger->error("Failed to write to FIFO_CONFIG1 register.");
     return false;
   }
@@ -349,7 +369,7 @@ bool ICM42605PSensor::configureSensor() {
   /*
   Summary: set upper and lower bytes of FIFO watermark
   Packet size: 16 bytes
-  Queue capacity: (2048-16*2)/16 = 126 packets (1.26s of data at 100 Hz sampling
+  Queue capacity: (2048-16*2)/16 = 126 packets (1.26s of data at 100Hz sampling
   rate)
   Chosen value: ceil(1/3 * 126) = 42 (0x002a)
   */
@@ -357,6 +377,20 @@ bool ICM42605PSensor::configureSensor() {
       !this->writeRegister(ICM42605PSensor::Registers::FIFO_CONFIG3, 0x00)) {
     this->logger->error("Failed to write to FIFO watermark registers "
                         "(FIFO_CONFIG2/FIFO_CONFIG3).");
+    return false;
+  }
+
+  /*
+  Summary: allow INT1/INT2 operation
+  Bits:
+    7:          0 (reserved)
+    6,5:       00 (default, longer pulse/de-assertion durations for ODR < 4kHz)
+    4:          0 (proper pin operation)
+    3,2,1,0: 0000 (reserved)
+  */
+  if (!this->writeRegister(ICM42605PSensor::Registers::INT_CONFIG1,
+                           0b00000000)) {
+    this->logger->error("Failed to write to INT_CONFIG1 register.");
     return false;
   }
 
@@ -393,6 +427,41 @@ void ICM42605PSensor::onReadTaskNotification(void *arg,
     return;
 
   self->logger->debug("Notification received!");
+}
+
+bool ICM42605PSensor::enableFIFO() {
+  /*
+  Summary: enable data storage in FIFO
+  Bits:
+    7,6,5,4,3: 01100 (previous config)
+    2:             1 (save temperature data)
+    1:             1 (save gyro data)
+    0:             1 (save accel data)
+  Note: FIFO config can be changed "on the fly" as indicated in the section 6.4.
+  FIFO configuration registers: "The values of these bits may change while the
+  FIFO is being filled without corruption of the FIFO"
+  */
+  if (!this->writeRegister(ICM42605PSensor::Registers::FIFO_CONFIG1,
+                           0b01100111)) {
+    this->logger->error(
+        "Failed to enable FIFO writes by writing to FIFO_CONFIG1 register.");
+    return false;
+  }
+  return true;
+}
+bool ICM42605PSensor::disableFIFO() {
+  /*
+  Use same value as in configureSensor(). Remaining packets can still be read
+  provided that FIFO is not in "bypass mode" (see FIFO_CONFIG) or the FIFO is
+  flushed (see SIGNAL_PATH_RESET)
+  */
+  if (!this->writeRegister(ICM42605PSensor::Registers::FIFO_CONFIG1,
+                           0b01100000)) {
+    this->logger->error(
+        "Failed to disable FIFO writes by writing to FIFO_CONFIG1 register.");
+    return false;
+  }
+  return true;
 }
 
 inline uint32_t ICM42605PSensor::getNextSeq() {

@@ -68,10 +68,10 @@ private:
     GYRO_CONFIG0 = 0x4f,
     ACCEL_CONFIG0 = 0x50,
     INT_CONFIG = 0x14,
-    INT_CONFIG1 = 0x63,
-    INT_CONFIG2 = 0x64,
+    INT_CONFIG1 = 0x64,
+    INT_SOURCE0 = 0x65,
     INTF_CONFIG0 = 0x4c,
-    FIFO_CONFIG = 0x15,
+    FIFO_CONFIG = 0x16,
     FIFO_CONFIG1 = 0x5f,
     FIFO_CONFIG2 = 0x60,
     FIFO_CONFIG3 = 0x61,
@@ -89,6 +89,9 @@ private:
     GYRO_DATA_Y0 = 0x28,
     GYRO_DATA_Z1 = 0x29,
     GYRO_DATA_Z0 = 0x2a,
+    FIFO_COUNTH = 0x2e,
+    FIFO_COUNTL = 0x2f,
+    FIFO_DATA = 0x30
   };
 
   ICM42605PSensor(LoggerPort *logger,
@@ -116,6 +119,8 @@ private:
   // Async FIFO reads
   static void IRAM_ATTR isrHandler(void *arg);
   static void onReadTaskNotification(void *arg, uint32_t notificationValue);
+  bool enableFIFO();
+  bool disableFIFO();
 
   // State helpers
   uint32_t getNextSeq();

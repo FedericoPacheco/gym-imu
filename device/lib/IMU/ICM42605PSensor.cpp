@@ -1,5 +1,7 @@
 #include "ICM42605PSensor.hpp"
 
+ICM42605PSensor::InstanceState ICM42605PSensor::instanceState = {};
+
 // -----------------------------------------------------------------------------------
 // Public methods
 
@@ -34,6 +36,56 @@ std::unique_ptr<ICM42605PSensor> ICM42605PSensor::create(
 
   return imu;
 }
+
+ICM42605PSensor *ICM42605PSensor::getInstance(
+    LoggerPort *logger,
+    std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
+    TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
+    gpio_num_t SCLPin, gpio_num_t SDAPin, gpio_num_t INTPin,
+    uint32_t clockSpeedHz) {
+
+  if (ICM42605PSensor::instanceState.semaphoreHandle == nullptr) {
+    rtosTaskEnterCritical(&ICM42605PSensor::instanceState.mux);
+    if (ICM42605PSensor::instanceState.semaphoreHandle == nullptr) {
+      ICM42605PSensor::instanceState.semaphoreHandle = rtosCreateMutexStatic(
+          &ICM42605PSensor::instanceState.semaphoreControlBlock);
+    }
+    const bool mutexCreationFailed =
+        ICM42605PSensor::instanceState.semaphoreHandle == nullptr;
+    rtosTaskExitCritical(&ICM42605PSensor::instanceState.mux);
+
+    if (mutexCreationFailed) {
+      if (logger)
+        logger->error("Failed to create mutex for ICM42605PSensor instance");
+      return nullptr;
+    }
+  }
+
+  if (rtosSemaphoreTake(ICM42605PSensor::instanceState.semaphoreHandle,
+                        portMAX_DELAY) != pdTRUE) {
+    if (logger)
+      logger->error("Failed to acquire mutex for ICM42605PSensor instance");
+    return nullptr;
+  }
+  if (!ICM42605PSensor::instanceState.instance) {
+    ICM42605PSensor::instanceState.instance = ICM42605PSensor::create(
+        logger, outputPipe, coordinator, std::move(runner), SCLPin, SDAPin,
+        INTPin, clockSpeedHz);
+  }
+  ICM42605PSensor *instance = ICM42605PSensor::instanceState.instance.get();
+  rtosSemaphoreGive(ICM42605PSensor::instanceState.semaphoreHandle);
+
+  return instance;
+}
+
+#if defined(UNIT_TEST) && !defined(ESP_PLATFORM)
+void ICM42605PSensor::resetInstanceForTests() {
+  ICM42605PSensor::instanceState.instance.reset();
+  ICM42605PSensor::instanceState.semaphoreHandle = nullptr;
+  ICM42605PSensor::instanceState.semaphoreControlBlock = {};
+  ICM42605PSensor::instanceState.mux = {};
+}
+#endif
 
 ICM42605PSensor::~ICM42605PSensor() {
   this->logger->info("Shutting down ICM42605P sensor.");
@@ -683,6 +735,15 @@ inline float ICM42605PSensor::toFIFOTempFloat(const int16_t rawTemp) {
 inline float ICM42605PSensor::toRegistersTempFloat(const int16_t rawTemp) {
   return 25 + rawTemp / 132.48; // °C
 }
+inline int16_t ICM42605PSensor::toInt16(const uint8_t msb, const uint8_t lsb) {
+  return static_cast<int16_t>((static_cast<uint16_t>(msb) << 8) |
+                              static_cast<uint16_t>(lsb));
+}
+inline uint16_t ICM42605PSensor::toUInt16(const uint8_t msb,
+                                          const uint8_t lsb) {
+  return static_cast<uint16_t>((static_cast<uint16_t>(msb) << 8) |
+                               static_cast<uint16_t>(lsb));
+}
 
 inline void ICM42605PSensor::setState(State state) {
   this->state.store(state, std::memory_order_relaxed);
@@ -736,14 +797,4 @@ bool ICM42605PSensor::writeRegister(const uint8_t address,
   RETURN_FALSE_ON_ESP_ERROR(result, this->logger,
                             "I2C write transaction failed");
   return true;
-}
-
-inline int16_t ICM42605PSensor::toInt16(const uint8_t msb, const uint8_t lsb) {
-  return static_cast<int16_t>((static_cast<uint16_t>(msb) << 8) |
-                              static_cast<uint16_t>(lsb));
-}
-inline uint16_t ICM42605PSensor::toUInt16(const uint8_t msb,
-                                          const uint8_t lsb) {
-  return static_cast<uint16_t>((static_cast<uint16_t>(msb) << 8) |
-                               static_cast<uint16_t>(lsb));
 }

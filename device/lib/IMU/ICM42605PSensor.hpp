@@ -41,7 +41,6 @@ Espressif docs:
 https://docs.espressif.com/projects/esp-idf/en/release-v5.5/esp32s3/api-reference/peripherals/i2c.html
 */
 
-// TODO: use singleton pattern
 // TODO: write unit tests where possible
 // TODO: tweak FIFO watermark for performance
 // TODO: remove readAsync() from IMUSensorPort contract
@@ -49,12 +48,18 @@ https://docs.espressif.com/projects/esp-idf/en/release-v5.5/esp32s3/api-referenc
 
 class ICM42605PSensor : public IMUSensorPort {
 public:
-  static std::unique_ptr<ICM42605PSensor>
-  create(LoggerPort *logger,
-         std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
-         TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
-         gpio_num_t SCLPin = GPIO_NUM_6, gpio_num_t SDAPin = GPIO_NUM_5,
-         gpio_num_t INTPin = GPIO_NUM_4, uint32_t clockSpeedHz = 400000);
+  static ICM42605PSensor *
+  getInstance(LoggerPort *logger,
+              std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
+              TaskHandle_t coordinator,
+              std::unique_ptr<NotificationRunner> runner,
+              gpio_num_t SCLPin = GPIO_NUM_6, gpio_num_t SDAPin = GPIO_NUM_5,
+              gpio_num_t INTPin = GPIO_NUM_4, uint32_t clockSpeedHz = 400000);
+
+#if defined(UNIT_TEST) && !defined(ESP_PLATFORM)
+  static void resetInstanceForTests();
+#endif
+
   ~ICM42605PSensor() override;
 
   std::optional<IMUSample> readSync() override;
@@ -122,10 +127,23 @@ private:
   i2c_master_bus_handle_t busHandle;
   i2c_master_dev_handle_t deviceHandle;
 
+  struct InstanceState {
+    std::unique_ptr<ICM42605PSensor> instance;
+    SemaphoreHandle_t semaphoreHandle;
+    StaticSemaphore_t semaphoreControlBlock;
+    portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+  } static instanceState;
+
   std::atomic<State> state{State::IDLE};
   std::atomic<uint32_t> nextSeq{0};
 
   // Initialization
+  static std::unique_ptr<ICM42605PSensor>
+  create(LoggerPort *logger,
+         std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
+         TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
+         gpio_num_t SCLPin, gpio_num_t SDAPin, gpio_num_t INTPin,
+         uint32_t clockSpeedHz);
   bool initializeI2CBus();
   bool addSensorToI2CBus();
   bool testConnection();
@@ -151,6 +169,8 @@ private:
   float toGyroFloat(const int16_t rawGyro);
   float toFIFOTempFloat(const int16_t rawTemp);
   float toRegistersTempFloat(const int16_t rawTemp);
+  int16_t toInt16(const uint8_t msb, const uint8_t lsb);
+  uint16_t toUInt16(const uint8_t msb, const uint8_t lsb);
 
   // State helpers
   void setState(State state);
@@ -164,6 +184,4 @@ private:
                      std::array<uint8_t, N> &outputBuffer,
                      const std::size_t n = -1);
   bool writeRegister(const uint8_t address, const uint8_t value);
-  int16_t toInt16(const uint8_t msb, const uint8_t lsb);
-  uint16_t toUInt16(const uint8_t msb, const uint8_t lsb);
 };

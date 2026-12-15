@@ -45,7 +45,6 @@ public:
   ~ICM42688PSensor() override;
 
   std::optional<IMUSample> readSync() override;
-  std::optional<IMUSample> readAsync() override;
   void beginAsync() override;
   void requestStopAsync() override;
 

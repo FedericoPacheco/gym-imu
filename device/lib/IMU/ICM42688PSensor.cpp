@@ -192,8 +192,6 @@ bool ICM42688PSensor::configurePowerMode() { return true; }
 // TODO: implement
 std::optional<IMUSample> ICM42688PSensor::readSync() { return std::nullopt; }
 // TODO: implement
-std::optional<IMUSample> ICM42688PSensor::readAsync() { return std::nullopt; }
-// TODO: implement
 void ICM42688PSensor::beginAsync() {}
 // TODO: implement
 void ICM42688PSensor::requestStopAsync() {}

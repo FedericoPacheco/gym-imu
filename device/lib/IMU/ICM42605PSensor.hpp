@@ -43,7 +43,6 @@ https://docs.espressif.com/projects/esp-idf/en/release-v5.5/esp32s3/api-referenc
 
 // TODO: write unit tests where possible
 // TODO: tweak FIFO watermark for performance
-// TODO: remove readAsync() from IMUSensorPort contract
 // TODO: modify IMUSample to include timestamps and temperature
 
 class ICM42605PSensor : public IMUSensorPort {
@@ -63,7 +62,6 @@ public:
   ~ICM42605PSensor() override;
 
   std::optional<IMUSample> readSync() override;
-  std::optional<IMUSample> readAsync() override;
   void beginAsync() override;
   void requestStopAsync() override;
 

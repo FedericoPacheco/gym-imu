@@ -160,9 +160,6 @@ std::optional<IMUSample> ICM42605PSensor::readSync() {
   return sample;
 }
 
-// TODO: implement
-std::optional<IMUSample> ICM42605PSensor::readAsync() { return std::nullopt; }
-
 void ICM42605PSensor::beginAsync() {
   this->logger->info("Starting async reading");
   if (this->getState() == IMUSensorPort::State::IDLE) {

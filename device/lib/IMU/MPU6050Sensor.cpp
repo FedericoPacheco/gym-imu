@@ -303,19 +303,6 @@ inline MPU6050Sensor::State MPU6050Sensor::getState() {
   return this->state.load(std::memory_order_relaxed);
 }
 
-std::optional<IMUSample> MPU6050Sensor::readAsync() {
-  std::optional<IMUSample> sample = this->pipe->pop();
-  if (sample) {
-    this->logger->info("Async read: a=<%.3f, %.3f, %.3f> m/s2, "
-                       "w=<%.3f, %.3f, %.3f> deg/s, seq=%u",
-                       sample->a.x, sample->a.y, sample->a.z, sample->w.roll,
-                       sample->w.pitch, sample->w.yaw, sample->seq);
-    return sample;
-  }
-  this->logger->warn("Async read: failed");
-  return std::nullopt;
-}
-
 void IRAM_ATTR MPU6050Sensor::isrHandler(void *arg) {
   MPU6050Sensor *self = static_cast<MPU6050Sensor *>(arg);
   if (self && self->runner)

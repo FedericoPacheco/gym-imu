@@ -41,19 +41,18 @@ Espressif docs:
 https://docs.espressif.com/projects/esp-idf/en/release-v5.5/esp32s3/api-reference/peripherals/i2c.html
 */
 
-// TODO: remove readAsync() from IMUSensorPort contract
-// TODO: modify IMUSample to include timestamps and temperature
-// TODO: include coordinator logic
 // TODO: use singleton pattern
 // TODO: write unit tests where possible
 // TODO: tweak FIFO watermark for performance
+// TODO: remove readAsync() from IMUSensorPort contract
+// TODO: modify IMUSample to include timestamps and temperature
 
 class ICM42605PSensor : public IMUSensorPort {
 public:
   static std::unique_ptr<ICM42605PSensor>
   create(LoggerPort *logger,
          std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
-         std::unique_ptr<NotificationRunner> runner,
+         TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
          gpio_num_t SCLPin = GPIO_NUM_6, gpio_num_t SDAPin = GPIO_NUM_5,
          gpio_num_t INTPin = GPIO_NUM_4, uint32_t clockSpeedHz = 400000);
   ~ICM42605PSensor() override;
@@ -109,12 +108,14 @@ private:
   ICM42605PSensor(
       LoggerPort *logger,
       std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
-      std::unique_ptr<NotificationRunner> runner, gpio_num_t SCLPin,
-      gpio_num_t SDAPin, gpio_num_t INTPin, uint32_t clockSpeedHz);
+      TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
+      gpio_num_t SCLPin, gpio_num_t SDAPin, gpio_num_t INTPin,
+      uint32_t clockSpeedHz);
 
   LoggerPort *logger;
-  std::unique_ptr<NotificationRunner> runner;
   std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe;
+  TaskHandle_t coordinator;
+  std::unique_ptr<NotificationRunner> runner;
 
   gpio_num_t SCLPin, SDAPin, INTPin;
   uint32_t clockSpeedHz;

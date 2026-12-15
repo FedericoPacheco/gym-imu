@@ -6,15 +6,16 @@
 std::unique_ptr<ICM42605PSensor> ICM42605PSensor::create(
     LoggerPort *logger,
     std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
-    std::unique_ptr<NotificationRunner> runner, gpio_num_t SCLPin,
-    gpio_num_t SDAPin, gpio_num_t INTPin, uint32_t clockSpeedHz) {
+    TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
+    gpio_num_t SCLPin, gpio_num_t SDAPin, gpio_num_t INTPin,
+    uint32_t clockSpeedHz) {
 
-  if (!logger || !outputPipe || !runner)
+  if (!logger || !outputPipe || !runner || !coordinator)
     return nullptr;
 
-  std::unique_ptr<ICM42605PSensor> imu(
-      new (std::nothrow) ICM42605PSensor(logger, outputPipe, std::move(runner),
-                                         SCLPin, SDAPin, INTPin, clockSpeedHz));
+  std::unique_ptr<ICM42605PSensor> imu(new (std::nothrow) ICM42605PSensor(
+      logger, outputPipe, coordinator, std::move(runner), SCLPin, SDAPin,
+      INTPin, clockSpeedHz));
   if (!imu)
     return nullptr;
 
@@ -151,10 +152,11 @@ void ICM42605PSensor::requestStopAsync() {
 ICM42605PSensor::ICM42605PSensor(
     LoggerPort *logger,
     std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
-    std::unique_ptr<NotificationRunner> runner, gpio_num_t SCLPin,
-    gpio_num_t SDAPin, gpio_num_t INTPin, uint32_t clockSpeedHz)
-    : logger(logger), runner(std::move(runner)), outputPipe(outputPipe),
-      SCLPin(SCLPin), SDAPin(SDAPin), INTPin(INTPin),
+    TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
+    gpio_num_t SCLPin, gpio_num_t SDAPin, gpio_num_t INTPin,
+    uint32_t clockSpeedHz)
+    : logger(logger), outputPipe(outputPipe), coordinator(coordinator),
+      runner(std::move(runner)), SCLPin(SCLPin), SDAPin(SDAPin), INTPin(INTPin),
       clockSpeedHz(clockSpeedHz), busHandle(nullptr), deviceHandle(nullptr) {}
 
 bool ICM42605PSensor::initializeI2CBus() {
@@ -470,7 +472,11 @@ void ICM42605PSensor::onReadTaskNotification(void *arg,
     if (lostPacketCount > 0) {
       self->logger->warn("Read task: packets lost count = %d", lostPacketCount);
     }
+
+    self->logger->debug("Notifying coordinator that sampling has finished");
     self->setState(IMUSensorPort::State::IDLE);
+    // Assumes the coordinator calls requestStopAsync() once per sampling cycle.
+    rtosTaskNotify(self->coordinator, ICM42605PSensor::STOPPED_MASK, eSetBits);
 
     break;
   }

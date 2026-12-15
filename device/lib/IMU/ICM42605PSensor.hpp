@@ -5,6 +5,7 @@
 #include <IMUSensorPort.hpp>
 #include <LoggerPort.hpp>
 #include <NotificationRunner.hpp>
+#include <Pipe.hpp>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -40,14 +41,19 @@ Espressif docs:
 https://docs.espressif.com/projects/esp-idf/en/release-v5.5/esp32s3/api-reference/peripherals/i2c.html
 */
 
-// TODO: complete onReadTaskNotification() and push samples to pipe
-// TODO: include state machine and coordinator logic
+// TODO: remove readAsync() from IMUSensorPort contract
+// TODO: modify IMUSample to include timestamps and temperature
+// TODO: include coordinator logic
+// TODO: use singleton pattern
+// TODO: write unit tests where possible
 // TODO: tweak FIFO watermark for performance
 
 class ICM42605PSensor : public IMUSensorPort {
 public:
   static std::unique_ptr<ICM42605PSensor>
-  create(LoggerPort *logger, std::unique_ptr<NotificationRunner> runner,
+  create(LoggerPort *logger,
+         std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
+         std::unique_ptr<NotificationRunner> runner,
          gpio_num_t SCLPin = GPIO_NUM_6, gpio_num_t SDAPin = GPIO_NUM_5,
          gpio_num_t INTPin = GPIO_NUM_4, uint32_t clockSpeedHz = 400000);
   ~ICM42605PSensor() override;
@@ -61,9 +67,13 @@ private:
   static constexpr uint8_t DEVICE_ADDRESS =
       0x68; // 110100 + 0 (slave address + AD0 low)
   static constexpr int32_t TRANSACTION_TIMEOUT_MS = -1; // 100;
+  static constexpr uint32_t FIFO_PACKET_SIZE_BYTES = 16;
+  static constexpr uint32_t FIFO_BUFFER_SIZE_BYTES =
+      IMU_READ_TASK_MAX_BATCH * FIFO_PACKET_SIZE_BYTES;
 
   enum Registers : uint8_t {
     WHO_AM_I = 0x75,
+    SIGNAL_PATH_RESET = 0x4b,
     PWR_MGMT0 = 0x4e,
     GYRO_CONFIG0 = 0x4f,
     ACCEL_CONFIG0 = 0x50,
@@ -91,21 +101,27 @@ private:
     GYRO_DATA_Z0 = 0x2a,
     FIFO_COUNTH = 0x2e,
     FIFO_COUNTL = 0x2f,
-    FIFO_DATA = 0x30
+    FIFO_DATA = 0x30,
+    FIFO_LOST_PKT0 = 0x6c,
+    FIFO_LOST_PKT1 = 0x6d,
   };
 
-  ICM42605PSensor(LoggerPort *logger,
-                  std::unique_ptr<NotificationRunner> runner, gpio_num_t SCLPin,
-                  gpio_num_t SDAPin, gpio_num_t INTPin, uint32_t clockSpeedHz);
+  ICM42605PSensor(
+      LoggerPort *logger,
+      std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
+      std::unique_ptr<NotificationRunner> runner, gpio_num_t SCLPin,
+      gpio_num_t SDAPin, gpio_num_t INTPin, uint32_t clockSpeedHz);
 
   LoggerPort *logger;
   std::unique_ptr<NotificationRunner> runner;
+  std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe;
 
   gpio_num_t SCLPin, SDAPin, INTPin;
   uint32_t clockSpeedHz;
   i2c_master_bus_handle_t busHandle;
   i2c_master_dev_handle_t deviceHandle;
 
+  std::atomic<State> state{State::IDLE};
   std::atomic<uint32_t> nextSeq{0};
 
   // Initialization
@@ -121,15 +137,32 @@ private:
   static void onReadTaskNotification(void *arg, uint32_t notificationValue);
   bool enableFIFO();
   bool disableFIFO();
+  int32_t getFIFOSampleCount();
+  bool resetFIFO();
+  int32_t getFIFOLostPacketCount();
+  bool batchReadFIFO(int32_t sampleCount);
+  bool
+  parseFIFOPacket(const std::array<uint8_t, FIFO_BUFFER_SIZE_BYTES> &buffer,
+                  const uint32_t startIdx, IMUSample &sample);
+
+  // Conversion helpers
+  float toAccelFloat(const int16_t rawAccel);
+  float toGyroFloat(const int16_t rawGyro);
+  float toFIFOTempFloat(const int16_t rawTemp);
+  float toRegistersTempFloat(const int16_t rawTemp);
 
   // State helpers
+  void setState(State state);
+  State getState();
   uint32_t getNextSeq();
   void resetNextSeq();
 
   // Communication helpers
   template <std::size_t N>
   bool readRegisters(const uint8_t startAddress,
-                     std::array<uint8_t, N> &outputBuffer);
+                     std::array<uint8_t, N> &outputBuffer,
+                     const std::size_t n = -1);
   bool writeRegister(const uint8_t address, const uint8_t value);
   int16_t toInt16(const uint8_t msb, const uint8_t lsb);
+  uint16_t toUInt16(const uint8_t msb, const uint8_t lsb);
 };

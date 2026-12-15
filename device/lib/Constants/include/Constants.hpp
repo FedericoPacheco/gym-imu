@@ -25,7 +25,7 @@ inline constexpr int LED_TASK_STACK_SIZE = 1024;
 inline constexpr int LED_TASK_PRIORITY = 3;
 
 inline constexpr int IMU_READ_TASK_STACK_SIZE = 4096;
-inline constexpr int IMU_READ_TASK_MAX_BATCH = 12;
+inline constexpr int IMU_READ_TASK_MAX_BATCH = 32;
 inline constexpr int IMU_READ_TASK_PRIORITY = 5;
 
 inline constexpr int PROCESS_TASK_STACK_SIZE = 4096;

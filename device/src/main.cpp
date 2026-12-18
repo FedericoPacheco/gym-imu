@@ -1,5 +1,3 @@
-#include "adapters/I2CReal.hpp"
-#include "adapters/MPUReal.hpp"
 #include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/projdefs.h"
@@ -14,26 +12,28 @@
 #include <Constants.hpp>
 #include <FreeRTOSLoopRunner.hpp>
 #include <FreeRTOSNotificationRunner.hpp>
+#include <ICM42605PSensor.hpp>
 #include <IMUSignalProcessor.hpp>
 #include <LED.hpp>
 #include <Logger.hpp>
-#include <MPU6050Sensor.hpp>
 #include <QueuePipe.hpp>
 #include <Types.hpp>
 #include <VBTSystem.hpp>
 #include <esp_system.h>
-#include <memory>
 
 /*
-Configure firmware settings: pio run -t menuconfig
+Configure firmware settings: pio run -t menuconfig -e device2
 
 Advanced debugging guides:
 https://docs.espressif.com/projects/esp-techpedia/en/latest/esp-friends/advanced-development/debugging/panic-exception.html
 
 Watchdog:
 If the watchdog panics, enable CONFIG_ESP_SYSTEM_USE_FRAME_POINTER (Component
-Config > ESP System Settings > Backtrace Behavior) in the menuconfig. Then use:
-riscv32-esp-elf-addr2line -pfiaC -e .pio/build/device/firmware.elf \
+Config > ESP System Settings > Backtrace Behavior) in the menuconfig. Then
+use:
+riscv32-esp-elf-addr2line -pfiaC -e .pio/build/device1/firmware.elf \
+  <hexAddresses>
+xtensa-esp-elf-addr2line -pfiaC -e .pio/build/device2/firmware.elf \
   <hexAddresses>
 This maps addresses in flash to their corresponding source code lines and
 functions. This only works well for the same build that produced the error.
@@ -45,8 +45,12 @@ can be changed in the menuconfig: Component config > FreeRTOS > Kernel.
 pdMS_TO_TICKS(x) can effectively output zero for short wall time intervals if
 the tick rate is low (with x < 10 for configTICK_RATE_HZ = 100). BE CAREFUL
 WITH THIS!
-Tradeoff: increasing the tick rate improves resolution but also tick interrupts,
-CPU load and potentially timing.
+Tradeoff: increasing the tick rate improves resolution but also tick
+interrupts, CPU load and potentially timing.
+
+Change behavior when panicking:
+In the menuconfig, Component Config > ESP System Settings > Panic Handler
+Behavior > Print registers and halt
 */
 
 #ifdef PROCESS_SIGNAL
@@ -57,14 +61,15 @@ using TransmittedSample = IMUSample;
 
 extern "C" void app_main() {
   /* Note:
-   Do NOT use the ESP_INTR_FLAG_IRAM here. Depending on timing, it produces the
-   watchdog to panic and restart the system indefinitively. The flag enables
-   ISRs to run when flash operations (write/erase) are in progress, but it also
-   prevents the use of any code that lives in flash from within the ISR, which
-   effectively prevents me from using the Runner abstractions I've built (not
-   IRAM-safe). Tradeoff: slight delays or misses in rare cases that may make me
-   lose some samples (acceptable due to soft real-time requirements and mission
-   criticality) vs. more complex, less flexible, code.
+   Do NOT use the ESP_INTR_FLAG_IRAM here. Depending on timing, it produces
+   the watchdog to panic and restart the system indefinitively. The flag
+   enables ISRs to run when flash operations (write/erase) are in progress,
+   but it also prevents the use of any code that lives in flash from within
+   the ISR, which effectively prevents me from using the Runner abstractions
+   I've built (not IRAM-safe). Tradeoff: slight delays or misses in rare
+   cases that may make me lose some samples (acceptable due to soft real-time
+   requirements and mission criticality) vs. more complex, less flexible,
+   code.
   */
   gpio_install_isr_service(0);
 
@@ -86,7 +91,7 @@ extern "C" void app_main() {
     return;
   }
 
-  UARTLogger samplingPipeLogger("SamplingPipe", LogLevel::INFO);
+  UARTLogger samplingPipeLogger("SamplingPipe", LogLevel::WARN);
   std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> samplingPipe =
       QueuePipe<IMUSample, SAMPLING_PIPE_SIZE>::create(&samplingPipeLogger);
   if (!samplingPipe) {
@@ -94,27 +99,18 @@ extern "C" void app_main() {
     return;
   }
 
-  UARTLogger imuLogger("IMU", LogLevel::DEBUG);
-  auto imuMPUPort = std::make_unique<MPUReal>();
-  auto imuI2CPort = std::make_unique<I2CReal>();
+  UARTLogger imuLogger("IMU", LogLevel::INFO);
   auto imuRunner = std::make_unique<FreeRTOSNotificationRunner>(
       "readTask", IMU_READ_TASK_STACK_SIZE, IMU_READ_TASK_PRIORITY);
-#ifdef PROCESS_SIGNAL
-  const bool useHWLowPassFilter = true;
-#else
-  const bool useHWLowPassFilter = false;
-#endif
-  IMUSensorPort *imu = MPU6050Sensor::getInstance(
-      &imuLogger, samplingPipe, coordinator, SAMPLING_FREQUENCY_HZ,
-      useHWLowPassFilter, std::move(imuMPUPort), std::move(imuI2CPort),
-      std::move(imuRunner));
+  IMUSensorPort *imu = ICM42605PSensor::getInstance(
+      &imuLogger, samplingPipe, coordinator, std::move(imuRunner));
   if (imu == nullptr) {
-    imuLogger.error("Failed to initialize MPU6050 sensor");
+    imuLogger.error("Failed to initialize ICM42605 sensor");
     return;
   }
 
 #ifdef PROCESS_SIGNAL
-  UARTLogger transmissionPipeLogger("TransmissionPipe", LogLevel::INFO);
+  UARTLogger transmissionPipeLogger("TransmissionPipe", LogLevel::WARN);
   std::shared_ptr<Pipe<ProcessedSample, TRANSMISSION_PIPE_SIZE>>
       transmissionPipe =
           QueuePipe<ProcessedSample, TRANSMISSION_PIPE_SIZE>::create(
@@ -159,7 +155,7 @@ extern "C" void app_main() {
     return;
   }
 #else
-  UARTLogger bleLogger("BLE", LogLevel::DEBUG);
+  UARTLogger bleLogger("BLE", LogLevel::WARN);
   auto bleLoopRunner = std::make_unique<FreeRTOSLoopRunner>(
       "transmitTask", TRANSMIT_TASK_STACK_SIZE, TRANSMIT_TASK_PRIORITY,
       pdMS_TO_TICKS(50));
@@ -171,7 +167,7 @@ extern "C" void app_main() {
   }
 #endif
 
-  UARTLogger systemLogger("VBTSystem", LogLevel::INFO);
+  UARTLogger systemLogger("VBTSystem", LogLevel::WARN);
   VBTSystem::Dependencies dependencies{
       .imu = imu,
       .ble = ble,

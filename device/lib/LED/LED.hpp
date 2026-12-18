@@ -14,7 +14,7 @@ public:
 
   static std::unique_ptr<LED> create(std::unique_ptr<LoopRunner> runner,
                                      LoggerPort *logger,
-                                     gpio_num_t pin = GPIO_NUM_9);
+                                     gpio_num_t pin = GPIO_NUM_2);
   ~LED();
 
   void turnOn();

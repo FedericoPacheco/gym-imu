@@ -366,6 +366,12 @@ void MPU6050Sensor::batchReadDMPQueue(uint16_t initialFifoCount) {
   bool wasBufferReadError = false;
   int currentFifoCount = (int)initialFifoCount;
   uint8_t sensorBuffer[MPU6050Sensor::FIFO_PACKET_SIZE];
+
+  // The FIFO packet has no temperature, so read it once per batch
+  int16_t tempRaw = 0;
+  if (this->sensor->temperature(&tempRaw) != ESP_OK)
+    this->logger->warn("Read task: failed to read temperature register");
+
   while (currentFifoCount >= MPU6050Sensor::FIFO_PACKET_SIZE &&
          packetsProcessed < IMU_READ_TASK_MAX_BATCH) {
 
@@ -379,12 +385,13 @@ void MPU6050Sensor::batchReadDMPQueue(uint16_t initialFifoCount) {
     }
 
     auto [aRaw, wRaw] = this->parseSensorData(sensorBuffer);
-    IMUSample sample = this->toIMUSample(aRaw, wRaw);
+    IMUSample sample = this->toIMUSample(aRaw, wRaw, tempRaw);
     this->logger->debug("Read task: processing packet %d: a=<%.3f, %.3f, "
-                        "%.3f> m/s2, w=<%.3f, %.3f, %.3f> deg/s, seq=%u",
+                        "%.3f> m/s2, w=<%.3f, %.3f, %.3f> deg/s, T=%.2f C, "
+                        "seq=%u",
                         packetsProcessed + 1, sample.a.x, sample.a.y,
                         sample.a.z, sample.w.roll, sample.w.pitch, sample.w.yaw,
-                        sample.seq);
+                        sample.T, sample.seq);
 
     if (!this->pipe->push(sample)) {
       this->logger->warn("Read task: failed to push sample");
@@ -429,16 +436,22 @@ MPU6050Sensor::parseSensorData(const uint8_t *data) {
 }
 
 IMUSample MPU6050Sensor::toIMUSample(mpud::raw_axes_t aRaw,
-                                     mpud::raw_axes_t wRaw) {
+                                     mpud::raw_axes_t wRaw, int16_t tempRaw) {
   mpud::float_axes_t aGravity =
       mpud::math::accelGravity(aRaw, MPU6050Sensor::ACCELEROMETER_SCALE);
   mpud::float_axes_t w =
       mpud::math::gyroDegPerSec(wRaw, MPU6050Sensor::GYROSCOPE_SCALE);
 
+  /*
+  Datasheet (MPU-6000/MPU-6050, register map): T[°C] = TEMP_OUT / 340 + 36.53
+  The MPU6050 has no hardware timestamp, so t keeps its default value of 0.
+  */
   IMUSample sample = {
       .a = {.x = aGravity.x * g, .y = aGravity.y * g, .z = aGravity.z * g},
       .w = {.roll = w.x, .pitch = w.y, .yaw = w.z},
-      .seq = this->getNextSeq()};
+      .seq = this->getNextSeq(),
+      .t = 0,
+      .T = tempRaw / 340.0f + 36.53f};
   this->setNextSeq();
 
   return sample;
@@ -455,13 +468,15 @@ inline void MPU6050Sensor::resetNextSeq() {
 
 std::optional<IMUSample> MPU6050Sensor::readSync() {
   mpud::raw_axes_t aRaw, wRaw;
+  int16_t tempRaw = 0;
   sensor->acceleration(&aRaw);
   sensor->rotation(&wRaw);
-  IMUSample sample = this->toIMUSample(aRaw, wRaw);
+  sensor->temperature(&tempRaw);
+  IMUSample sample = this->toIMUSample(aRaw, wRaw, tempRaw);
   this->logger->info("Sync read: a=<%.3f, %.3f, %.3f> m/s2, "
-                     "w=<%.3f, %.3f, %.3f> deg/s, seq=%lld",
+                     "w=<%.3f, %.3f, %.3f> deg/s, T=%.2f C, seq=%lld",
                      sample.a.x, sample.a.y, sample.a.z, sample.w.roll,
-                     sample.w.pitch, sample.w.yaw, sample.seq);
+                     sample.w.pitch, sample.w.yaw, sample.T, sample.seq);
   return sample;
 }
 

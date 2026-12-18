@@ -126,7 +126,8 @@ private:
   void batchReadDMPQueue(uint16_t initialFifoCount);
   std::tuple<mpud::raw_axes_t, mpud::raw_axes_t>
   parseSensorData(const uint8_t *data);
-  IMUSample toIMUSample(mpud::raw_axes_t aRaw, mpud::raw_axes_t wRaw);
+  IMUSample toIMUSample(mpud::raw_axes_t aRaw, mpud::raw_axes_t wRaw,
+                        int16_t tempRaw);
   void setNextSeq();
   uint32_t getNextSeq();
   void resetNextSeq();

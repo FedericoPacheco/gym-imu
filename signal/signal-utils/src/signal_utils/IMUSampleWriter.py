@@ -16,6 +16,8 @@ class IMUSampleWriter:
         angle: Optional[np.ndarray] = None,
         q: Optional[np.ndarray] = None,
         v: Optional[np.ndarray] = None,
+        timestamp: Optional[np.ndarray] = None,
+        temperature: Optional[np.ndarray] = None,
     ):
         if seq is None:
             raise ValueError("Sequence array cannot be None")
@@ -45,6 +47,14 @@ class IMUSampleWriter:
             data.append(self._normalizeFloat(v))
             header += ",vx,vy,vz"
             format += ["%.6f"] * 3
+        if timestamp is not None:
+            data.append(self._normalizeUint(timestamp))
+            header += ",t"
+            format += ["%u"]
+        if temperature is not None:
+            data.append(self._normalizeFloat(temperature, 1))
+            header += ",T"
+            format += ["%.6f"]
 
         lengths = [d.shape[0] for d in data]
         if not all(l == lengths[0] for l in lengths):

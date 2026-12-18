@@ -41,9 +41,12 @@ Espressif docs:
 https://docs.espressif.com/projects/esp-idf/en/release-v5.5/esp32s3/api-reference/peripherals/i2c.html
 */
 
+// TODO: test IMUsample / timestamp changes on the hardware
+
+// TODO: implement self-test (actuate, sample, and compare to factory values)
+// TODO: write port for driver/i2c_master
 // TODO: write unit tests where possible
 // TODO: tweak FIFO watermark for performance
-// TODO: modify IMUSample to include timestamps and temperature
 
 class ICM42605PSensor : public IMUSensorPort {
 public:
@@ -68,13 +71,19 @@ public:
 private:
   static constexpr uint8_t DEVICE_ADDRESS =
       0x68; // 110100 + 0 (slave address + AD0 low)
-  static constexpr int32_t TRANSACTION_TIMEOUT_MS = -1; // 100;
+  static constexpr int32_t TRANSACTION_TIMEOUT_MS = 100;
   static constexpr uint32_t FIFO_PACKET_SIZE_BYTES = 16;
   static constexpr uint32_t FIFO_BUFFER_SIZE_BYTES =
       IMU_READ_TASK_MAX_BATCH * FIFO_PACKET_SIZE_BYTES;
 
+  static constexpr uint8_t REG_BANK_0 = 0b000;
+  static constexpr uint8_t REG_BANK_1 = 0b001;
   enum Registers : uint8_t {
+    // Accesible from all register banks:
+    REG_BANK_SEL = 0x76,
+    // Bank 0:
     WHO_AM_I = 0x75,
+    DEVICE_CONFIG = 0x11,
     SIGNAL_PATH_RESET = 0x4b,
     PWR_MGMT0 = 0x4e,
     GYRO_CONFIG0 = 0x4f,
@@ -83,6 +92,7 @@ private:
     INT_CONFIG1 = 0x64,
     INT_SOURCE0 = 0x65,
     INTF_CONFIG0 = 0x4c,
+    TMST_CONFIG = 0x54,
     FIFO_CONFIG = 0x16,
     FIFO_CONFIG1 = 0x5f,
     FIFO_CONFIG2 = 0x60,
@@ -106,6 +116,8 @@ private:
     FIFO_DATA = 0x30,
     FIFO_LOST_PKT0 = 0x6c,
     FIFO_LOST_PKT1 = 0x6d,
+    // Bank 1 (select with REG_BANK_SEL first):
+    TMSTVAL0 = 0x62,
   };
 
   ICM42605PSensor(
@@ -134,6 +146,10 @@ private:
 
   std::atomic<State> state{State::IDLE};
   std::atomic<uint32_t> nextSeq{0};
+  std::atomic<bool> fifoTimestampResetRequested{false};
+  bool hasFIFOTimestamp = false;
+  uint16_t lastFIFOTimestampRaw = 0;
+  uint32_t fifoTimestampUs = 0;
 
   // Initialization
   static std::unique_ptr<ICM42605PSensor>
@@ -161,11 +177,15 @@ private:
   bool
   parseFIFOPacket(const std::array<uint8_t, FIFO_BUFFER_SIZE_BYTES> &buffer,
                   const uint32_t startIdx, IMUSample &sample);
+  uint32_t unwrapFIFOTimestamp(const uint16_t rawTimestamp);
+
+  // Sync reads
+  bool readRegistersTimestamp(uint32_t &timestampTicks);
 
   // Conversion helpers
   float toAccelFloat(const int16_t rawAccel);
   float toGyroFloat(const int16_t rawGyro);
-  float toFIFOTempFloat(const int16_t rawTemp);
+  float toFIFOTempFloat(const int8_t rawTemp);
   float toRegistersTempFloat(const int16_t rawTemp);
   int16_t toInt16(const uint8_t msb, const uint8_t lsb);
   uint16_t toUInt16(const uint8_t msb, const uint8_t lsb);
@@ -177,6 +197,8 @@ private:
   void resetNextSeq();
 
   // Communication helpers
+  bool writeAndVerifyRegister(const uint8_t address, const uint8_t defaultValue,
+                              const uint8_t newValue, const uint8_t mask);
   template <std::size_t N>
   bool readRegisters(const uint8_t startAddress,
                      std::array<uint8_t, N> &outputBuffer,

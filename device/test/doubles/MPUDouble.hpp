@@ -37,4 +37,5 @@ public:
 
   MOCK_METHOD(esp_err_t, acceleration, (mpud::raw_axes_t * accel), (override));
   MOCK_METHOD(esp_err_t, rotation, (mpud::raw_axes_t * gyro), (override));
+  MOCK_METHOD(esp_err_t, temperature, (int16_t * temp), (override));
 };

@@ -18,7 +18,13 @@ class IMUSampleReceiver:
     # Device sends batches of IMU samples within each BLE notification as raw bytes in little-endian format.
     # Refer to IMUSensorPort.hpp for the exact C++ struct
     # Docs: https://docs.python.org/3/library/struct.html
-    IMU_SAMPLE_STRUCT = struct.Struct("<ffffffI")  # 6 floats, 1 unsigned int
+    # DATA FORMAT
+    # Device sends batches of IMU samples within each BLE notification as raw bytes in little-endian format.
+    # Refer to IMUSensorPort.hpp for the exact C++ struct
+    # Docs: https://docs.python.org/3/library/struct.html
+    IMU_SAMPLE_STRUCT = struct.Struct(
+        "<ffffffIIf"
+    )  # 6 floats (accel, gyro), 2 unsigned ints (seq, t), 1 float (T)
 
     # TIMING PARAMETERS
     DEVICE_SCAN_TIMEOUT_SECONDS = 90.0
@@ -101,7 +107,8 @@ class IMUSampleReceiver:
 
     async def receive(
         self,
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        includeTimestampAndTemperature: bool = False,
+    ) -> tuple[np.ndarray, ...]:
         await self._listenForNotifications()
         seq = np.array(self.seqQueue, dtype=np.uint32)
         f = np.array(self.fQueue, dtype=np.float32)
@@ -109,7 +116,12 @@ class IMUSampleReceiver:
 
         self._computeLostSamples(seq)
 
-        return (seq, f, w)
+        if not includeTimestampAndTemperature:
+            return (seq, f, w)
+
+        t = np.array(self.tQueue, dtype=np.uint32)
+        T = np.array(self.TQueue, dtype=np.float32)
+        return (seq, f, w, t, T)
 
     async def _listenForNotifications(self):
         if not self.isConnected():
@@ -121,8 +133,8 @@ class IMUSampleReceiver:
         self.seqQueue = deque()
         self.fQueue = deque()
         self.wQueue = deque()
-
-        self.logQueue = deque()
+        self.tQueue = deque()
+        self.TQueue = deque()
         self.notificationCount = 0
         self.totalNotificationCount = 0
 
@@ -198,10 +210,14 @@ class IMUSampleReceiver:
             pitch,
             yaw,
             seq,
+            t,
+            T,
         ) in self.IMU_SAMPLE_STRUCT.iter_unpack(payload):
             self.fQueue.append(np.array([ax, ay, az]))
             self.wQueue.append(np.array([roll, pitch, yaw]))
             self.seqQueue.append(seq)
+            self.tQueue.append(t)
+            self.TQueue.append(T)
 
         self.totalNotificationCount += 1
         self.notificationCount += 1

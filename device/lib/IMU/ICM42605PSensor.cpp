@@ -83,7 +83,7 @@ void ICM42605PSensor::resetInstanceForTests() {
   ICM42605PSensor::instanceState.instance.reset();
   ICM42605PSensor::instanceState.semaphoreHandle = nullptr;
   ICM42605PSensor::instanceState.semaphoreControlBlock = {};
-  ICM42605PSensor::instanceState.mux = {};
+  ICM42605PSensor::instanceState.mux = portMUX_INITIALIZER_UNLOCKED;
 }
 #endif
 
@@ -126,18 +126,25 @@ std::optional<IMUSample> ICM42605PSensor::readSync() {
   and the ODR is high (BE CAREFUL!).
   */
 
-  std::array<uint8_t, 12> buffer;
-  if (!this->readRegisters(ICM42605PSensor::Registers::ACCEL_DATA_X1, buffer)) {
-    this->logger->error("Failed to read accel/gyro/timestamp registers.");
+  uint32_t timestampTicks = 0;
+  if (!this->readRegistersTimestamp(timestampTicks)) {
+    this->logger->error("Failed to latch timestamp for sync read.");
     return std::nullopt;
   }
 
-  const auto rawAccelX = this->toInt16(buffer[0], buffer[1]);
-  const auto rawAccelY = this->toInt16(buffer[2], buffer[3]);
-  const auto rawAccelZ = this->toInt16(buffer[4], buffer[5]);
-  const auto rawGyroRoll = this->toInt16(buffer[6], buffer[7]);
-  const auto rawGyroPitch = this->toInt16(buffer[8], buffer[9]);
-  const auto rawGyroYaw = this->toInt16(buffer[10], buffer[11]);
+  std::array<uint8_t, 14> buffer;
+  if (!this->readRegisters(ICM42605PSensor::Registers::TEMP_DATA1, buffer)) {
+    this->logger->error("Failed to read temp/accel/gyro registers.");
+    return std::nullopt;
+  }
+
+  const auto rawTemp = this->toInt16(buffer[0], buffer[1]);
+  const auto rawAccelX = this->toInt16(buffer[2], buffer[3]);
+  const auto rawAccelY = this->toInt16(buffer[4], buffer[5]);
+  const auto rawAccelZ = this->toInt16(buffer[6], buffer[7]);
+  const auto rawGyroRoll = this->toInt16(buffer[8], buffer[9]);
+  const auto rawGyroPitch = this->toInt16(buffer[10], buffer[11]);
+  const auto rawGyroYaw = this->toInt16(buffer[12], buffer[13]);
 
   IMUSample sample{.a{.x = this->toAccelFloat(rawAccelX),
                       .y = this->toAccelFloat(rawAccelY),
@@ -145,17 +152,19 @@ std::optional<IMUSample> ICM42605PSensor::readSync() {
                    .w{.roll = this->toGyroFloat(rawGyroRoll),
                       .pitch = this->toGyroFloat(rawGyroPitch),
                       .yaw = this->toGyroFloat(rawGyroYaw)},
-                   .seq = this->getNextSeq()};
+                   .seq = this->getNextSeq(),
+                   .t = timestampTicks,
+                   .T = this->toRegistersTempFloat(rawTemp)};
 
   // this->logger->debug(
   //     "Sync read: raw packet: a=[0x%02X, 0x%02X, 0x%02X, 0x%02X, "
   //     "0x%02X, 0x%02X], w=[0x%02X, 0x%02X, 0x%02X, 0x%02X, 0x%02X, 0x%02X]",
   //     buffer[0], buffer[1], buffer[2], buffer[3], buffer[4], buffer[5],
   //     buffer[6], buffer[7], buffer[8], buffer[9], buffer[10], buffer[11]);
-  this->logger->debug("Sync read: final sample: seq=%u, a=<%.3f, %.3f, "
-                      "%.3f> m/s2, w=<%.3f, %.3f, %.3f> deg/s",
-                      sample.seq, sample.a.x, sample.a.y, sample.a.z,
-                      sample.w.roll, sample.w.pitch, sample.w.yaw);
+  this->logger->debug("Sync read: final sample: seq=%u, t=%u us, T=%.2f C, "
+                      "a=<%.3f, %.3f, %.3f> m/s2, w=<%.3f, %.3f, %.3f> deg/s",
+                      sample.seq, sample.t, sample.T, sample.a.x, sample.a.y,
+                      sample.a.z, sample.w.roll, sample.w.pitch, sample.w.yaw);
 
   return sample;
 }
@@ -164,6 +173,8 @@ void ICM42605PSensor::beginAsync() {
   this->logger->info("Starting async reading");
   if (this->getState() == IMUSensorPort::State::IDLE) {
     this->resetNextSeq();
+    // Applied by the read task, which owns the timestamp unwrapping state
+    this->fifoTimestampResetRequested.store(true, std::memory_order_release);
     if (gpioIntrEnable(this->INTPin) != ESP_OK) {
       this->logger->error("Failed to enable GPIO interrupt.");
       return;
@@ -293,6 +304,8 @@ bool ICM42605PSensor::startTask() {
 }
 
 bool ICM42605PSensor::configureInterrupts() {
+  this->logger->debug("Configuring interrupts");
+
   const gpio_config_t pinConfig{.pin_bit_mask = 1ULL << this->INTPin,
                                 .mode = GPIO_MODE_INPUT,
                                 .pull_up_en = GPIO_PULLUP_ENABLE,
@@ -306,15 +319,34 @@ bool ICM42605PSensor::configureInterrupts() {
       gpioAddISRHandler(this->INTPin, ICM42605PSensor::isrHandler, this),
       this->logger, "ISR handler add failed");
 
+  this->logger->debug("Interrupts configured successfully");
+
   return true;
 }
 
 bool ICM42605PSensor::configureSensor() {
+  this->logger->debug("Configuring sensor registers");
   /*
   See sections of datasheet:
     "12.5. INT_ASYNC_RESET configuration"
     "12.6 Register values modification"
   */
+
+  /*
+  Summary: reset sensor to bring to the known good, default state
+  Bits:
+    7,6,5: 0 (reserved)
+    4:     0 (spi mode, irrelevant for I2C)
+    3,2,1: 0 (reserved)
+    0:     1 (enable reset)
+  */
+  if (!this->writeRegister(ICM42605PSensor::Registers::DEVICE_CONFIG,
+                           0b00000001)) {
+    this->logger->error("Failed to reset sensor.");
+    return false;
+  }
+  rtosTaskDelay(
+      pdMS_TO_TICKS(10)); // At least 1ms without any other register access
 
   /*
   Summary: turn off sensors
@@ -325,8 +357,9 @@ bool ICM42605PSensor::configureSensor() {
     3,2: 00 (gyro powered off)
     1,0: 00 (accel powered off)
   */
-  if (!this->writeRegister(ICM42605PSensor::Registers::PWR_MGMT0, 0b00100000)) {
-    this->logger->error("Failed to write to PWR_MGMT0 register.");
+  if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::PWR_MGMT0, 0x00,
+                                    0b00100000, 0b00111111)) {
+    this->logger->error("Failed to configure PWR_MGMT0 register.");
     return false;
   }
 
@@ -337,9 +370,9 @@ bool ICM42605PSensor::configureSensor() {
     4:          0 (reserved)
     3,2,1,0: 1000 (output data rate (ODR) = 100Hz)
   */
-  if (!this->writeRegister(ICM42605PSensor::Registers::GYRO_CONFIG0,
-                           0b01101000)) {
-    this->logger->error("Failed to write to GYRO_CONFIG0 register.");
+  if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::GYRO_CONFIG0,
+                                    0x06, 0b01101000, 0b11101111)) {
+    this->logger->error("Failed to configure GYRO_CONFIG0 register.");
     return false;
   }
 
@@ -350,9 +383,9 @@ bool ICM42605PSensor::configureSensor() {
     4:          0 (reserved)
     3,2,1,0: 1000 (output data rate = 100Hz)
   */
-  if (!this->writeRegister(ICM42605PSensor::Registers::ACCEL_CONFIG0,
-                           0b01101000)) {
-    this->logger->error("Failed to write to ACCEL_CONFIG0 register.");
+  if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::ACCEL_CONFIG0,
+                                    0x06, 0b01101000, 0b11101111)) {
+    this->logger->error("Failed to configure ACCEL_CONFIG0 register.");
     return false;
   }
 
@@ -374,9 +407,9 @@ bool ICM42605PSensor::configureSensor() {
     3,2: 00 (reserved)
     1,0: 10 (disable SPI)
   */
-  if (!this->writeRegister(ICM42605PSensor::Registers::INTF_CONFIG0,
-                           0b01110010)) {
-    this->logger->error("Failed to write to INTF_CONFIG0 register.");
+  if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::INTF_CONFIG0,
+                                    0x30, 0b01110010, 0b11110011)) {
+    this->logger->error("Failed to configure INTF_CONFIG0 register.");
     return false;
   }
 
@@ -386,9 +419,9 @@ bool ICM42605PSensor::configureSensor() {
     7,6:             01 (overwrite old packets if FIFO is full)
     5,4,3,2,1,0: 000000 (reserved)
   */
-  if (!this->writeRegister(ICM42605PSensor::Registers::FIFO_CONFIG,
-                           0b01000000)) {
-    this->logger->error("Failed to write to FIFO_CONFIG register.");
+  if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::FIFO_CONFIG,
+                                    0x00, 0b01000000, 0b11000000)) {
+    this->logger->error("Failed to configure FIFO_CONFIG register.");
     return false;
   }
 
@@ -408,9 +441,9 @@ bool ICM42605PSensor::configureSensor() {
   in the section "6.2. FIFO header": "Note at least HEADER_ACCEL or HEADER_GYRO
   must be set for a sensor data packet to be set."
   */
-  if (!this->writeRegister(ICM42605PSensor::Registers::FIFO_CONFIG1,
-                           0b00100000)) {
-    this->logger->error("Failed to write to FIFO_CONFIG1 register.");
+  if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::FIFO_CONFIG1,
+                                    0x00, 0b00100000, 0b01101111)) {
+    this->logger->error("Failed to configure FIFO_CONFIG1 register.");
     return false;
   }
 
@@ -421,9 +454,11 @@ bool ICM42605PSensor::configureSensor() {
   rate)
   Chosen value: IMU_READ_TASK_MAX_BATCH = ceil(1/4*126) = 32 (0x0020)
   */
-  if (!this->writeRegister(ICM42605PSensor::Registers::FIFO_CONFIG2, 0x20) ||
-      !this->writeRegister(ICM42605PSensor::Registers::FIFO_CONFIG3, 0x00)) {
-    this->logger->error("Failed to write to FIFO watermark registers "
+  if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::FIFO_CONFIG2,
+                                    0x00, 0x20, 0xff) ||
+      !this->writeAndVerifyRegister(ICM42605PSensor::Registers::FIFO_CONFIG3,
+                                    0x00, 0x00, 0x0f)) {
+    this->logger->error("Failed to configure FIFO watermark registers "
                         "(FIFO_CONFIG2/FIFO_CONFIG3).");
     return false;
   }
@@ -442,9 +477,9 @@ bool ICM42605PSensor::configureSensor() {
     0: 0 (disable UI AGC (automatic gain control) ready interrupt i.e. interrupt
     when sensor begins producing good measurements)
   */
-  if (!this->writeRegister(ICM42605PSensor::Registers::INT_SOURCE0,
-                           0b00000110)) {
-    this->logger->error("Failed to write to INT_SOURCE0 register.");
+  if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::INT_SOURCE0,
+                                    0x10, 0b00000110, 0b01111111)) {
+    this->logger->error("Failed to configure INT_SOURCE0 register.");
     return false;
   }
 
@@ -456,9 +491,25 @@ bool ICM42605PSensor::configureSensor() {
     4:          0 (proper pin operation)
     3,2,1,0: 0000 (reserved)
   */
-  if (!this->writeRegister(ICM42605PSensor::Registers::INT_CONFIG1,
-                           0b00000000)) {
-    this->logger->error("Failed to write to INT_CONFIG1 register.");
+  if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::INT_CONFIG1,
+                                    0x10, 0b00000000, 0b01110000)) {
+    this->logger->error("Failed to configure INT_CONFIG1 register.");
+    return false;
+  }
+
+  /*
+  Summary: expose the timestamp counter value for sync reads
+  Bits:
+    7,6,5: 001 (reserved, default)
+    4:       1 (timestamp register reads return the value instead of 0x000)
+    3:       0 (time resolution = 1 us)
+    2:       0 (use absolute time, not delta from ODR)
+    1:       1 (FSYNC enable,default)
+    0:       1 (enable timestamp register, default)
+  */
+  if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::TMST_CONFIG,
+                                    0x23, 0b00110011, 0b00011111)) {
+    this->logger->error("Failed to configure TMST_CONFIG register.");
     return false;
   }
 
@@ -472,12 +523,14 @@ bool ICM42605PSensor::configureSensor() {
     1,0: 11 (accel in low noise mode)
   */
   if (!this->writeRegister(ICM42605PSensor::Registers::PWR_MGMT0, 0b00001111)) {
-    this->logger->error("Failed to write to PWR_MGMT0 register.");
+    this->logger->error("Failed to configure PWR_MGMT0 register.");
     return false;
   }
   // Gyro needs to be turned on for at least 45ms, and
   // there should not be any register writes for 200 microseconds
-  rtosTaskDelay(pdMS_TO_TICKS(2 * 45));
+  rtosTaskDelay(pdMS_TO_TICKS(100));
+
+  this->logger->debug("Sensor registers configured successfully");
 
   return true;
 }
@@ -538,7 +591,7 @@ bool ICM42605PSensor::enableFIFO() {
   /*
   Summary: enable data storage in FIFO
   Bits:
-    7,6,5,4,3: 01100 (previous config)
+    7,6,5,4,3: 00100 (previous config)
     2:             1 (save temperature data)
     1:             1 (save gyro data)
     0:             1 (save accel data)
@@ -604,6 +657,13 @@ int32_t ICM42605PSensor::getFIFOLostPacketCount() {
       this->toUInt16(fifoLostPktBuffer[0], fifoLostPktBuffer[1]));
 }
 bool ICM42605PSensor::batchReadFIFO(int32_t sampleCount) {
+  if (this->fifoTimestampResetRequested.exchange(false,
+                                                 std::memory_order_acquire)) {
+    this->hasFIFOTimestamp = false;
+    this->lastFIFOTimestampRaw = 0;
+    this->fifoTimestampUs = 0;
+  }
+
   std::array<uint8_t, ICM42605PSensor::FIFO_BUFFER_SIZE_BYTES> fifoDataBuffer;
 
   if (sampleCount < 0) {
@@ -667,8 +727,19 @@ bool ICM42605PSensor::parseFIFOPacket(
   const auto isAccelPresent = (header & 0b01000000);
   const auto isGyroPresent = (header & 0b00100000);
   const auto isTimestampPresent = (header & 0b00001100) == 0b00001000;
-  if (isFifoEmpty || !isAccelPresent || !isGyroPresent || !isTimestampPresent)
+  if (isFifoEmpty || !isAccelPresent || !isGyroPresent || !isTimestampPresent) {
+    this->logger->warn(
+        "FIFO packet is incomplete or invalid. Header: 0x%02X. Packet: 0x%02X "
+        "0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X "
+        "0x%02X 0x%02X 0x%02X",
+        header, buffer[startIdx + 0], buffer[startIdx + 1],
+        buffer[startIdx + 2], buffer[startIdx + 3], buffer[startIdx + 4],
+        buffer[startIdx + 5], buffer[startIdx + 6], buffer[startIdx + 7],
+        buffer[startIdx + 8], buffer[startIdx + 9], buffer[startIdx + 10],
+        buffer[startIdx + 11], buffer[startIdx + 12], buffer[startIdx + 13],
+        buffer[startIdx + 14], buffer[startIdx + 15]);
     return false;
+  }
 
   // Similar to readSync() implementation
   const auto rawAccelX =
@@ -683,9 +754,9 @@ bool ICM42605PSensor::parseFIFOPacket(
       this->toInt16(buffer[startIdx + 9], buffer[startIdx + 10]);
   const auto rawGyroYaw =
       this->toInt16(buffer[startIdx + 11], buffer[startIdx + 12]);
-  // const auto rawTemp = buffer[startIdx + 13];
-  // const auto rawTimestamp =
-  //     this->toInt16(buffer[startIdx + 14], buffer[startIdx + 15]);
+  const auto rawTemp = static_cast<int8_t>(buffer[startIdx + 13]);
+  const auto rawTimestamp =
+      this->toUInt16(buffer[startIdx + 14], buffer[startIdx + 15]);
 
   sample.a.x = this->toAccelFloat(rawAccelX);
   sample.a.y = this->toAccelFloat(rawAccelY);
@@ -694,6 +765,8 @@ bool ICM42605PSensor::parseFIFOPacket(
   sample.w.pitch = this->toGyroFloat(rawGyroPitch);
   sample.w.yaw = this->toGyroFloat(rawGyroYaw);
   sample.seq = this->getNextSeq();
+  sample.t = this->unwrapFIFOTimestamp(rawTimestamp);
+  sample.T = this->toFIFOTempFloat(rawTemp);
 
   // this->logger->debug(
   //     "Read task: raw packet: a=[0x%02X, 0x%02X, 0x%02X, 0x%02X, "
@@ -702,11 +775,72 @@ bool ICM42605PSensor::parseFIFOPacket(
   //     buffer[startIdx + 4], buffer[startIdx + 5], buffer[startIdx + 6],
   //     buffer[startIdx + 7], buffer[startIdx + 8], buffer[startIdx + 9],
   //     buffer[startIdx + 10], buffer[startIdx + 11], buffer[startIdx + 12]);
-  this->logger->debug("Read task: final sample: seq=%u, a=<%.3f, %.3f, "
-                      "%.3f> m/s2, w=<%.3f, %.3f, %.3f> deg/s",
-                      sample.seq, sample.a.x, sample.a.y, sample.a.z,
-                      sample.w.roll, sample.w.pitch, sample.w.yaw);
+  this->logger->debug("Read task: final sample: seq=%u, t=%u us, T=%.2f C, "
+                      "a=<%.3f, %.3f, %.3f> m/s2, w=<%.3f, %.3f, %.3f> deg/s",
+                      sample.seq, sample.t, sample.T, sample.a.x, sample.a.y,
+                      sample.a.z, sample.w.roll, sample.w.pitch, sample.w.yaw);
 
+  return true;
+}
+
+/*
+FIFO timestamps have lower resolution than reading directly from registers: 2
+bytes = 16 bits. Using a time resolution of 1 us, this shortens the wrap period
+significantly to just 2^16 us = ~65.5 ms. The first sample of a session is
+considered to be at t = 0. The difference between consecutive raw values gives
+the elapsed time, which can be added to the running timestamp to obtain the
+absolute time of each sample. For an ODR = 100Hz, packets are sampled every ~10
+ms, giving a margin of about 6 lost/unread packets before time computation
+becomes incorrect.
+*/
+uint32_t ICM42605PSensor::unwrapFIFOTimestamp(const uint16_t rawTimestamp) {
+  if (!this->hasFIFOTimestamp) {
+    this->fifoTimestampUs = 0;
+    this->hasFIFOTimestamp = true;
+  } else {
+    this->fifoTimestampUs +=
+        static_cast<uint16_t>(rawTimestamp - this->lastFIFOTimestampRaw);
+  }
+  this->lastFIFOTimestampRaw = rawTimestamp;
+  return this->fifoTimestampUs;
+}
+
+bool ICM42605PSensor::readRegistersTimestamp(uint32_t &timestampTicks) {
+  /*
+    Summary: make timestamp value available for reading
+    Bits:
+      7,6,5,4,3: 00000 (ignored, default values)
+      2:             1 (latch timestamp counter into bank 1 TMSTVAL* registers)
+      1,0:          00 (ignored, default values)
+  */
+  if (!this->writeRegister(ICM42605PSensor::Registers::SIGNAL_PATH_RESET,
+                           0b00000100)) {
+    this->logger->error("Failed to strobe timestamp counter.");
+    return false;
+  }
+  if (!this->writeRegister(ICM42605PSensor::Registers::REG_BANK_SEL,
+                           ICM42605PSensor::REG_BANK_1)) {
+    this->logger->error("Failed to select bank 1 for timestamp read.");
+    return false;
+  }
+
+  std::array<uint8_t, 3> timestampBuffer;
+  const bool readSucceeded = this->readRegisters(
+      ICM42605PSensor::Registers::TMSTVAL0, timestampBuffer);
+
+  // Always return to bank 0, which holds the sensor data registers
+  const bool bankRestored = this->writeRegister(
+      ICM42605PSensor::Registers::REG_BANK_SEL, ICM42605PSensor::REG_BANK_0);
+  if (!readSucceeded || !bankRestored) {
+    this->logger->error("Failed to read timestamp registers.");
+    return false;
+  }
+
+  // Wraps every 2^20 = 1048576 us = ~1.05 s.
+  // Not directly comparable with FIFO timestamps
+  timestampTicks = (static_cast<uint32_t>(timestampBuffer[2] & 0x0F) << 16) |
+                   (static_cast<uint32_t>(timestampBuffer[1]) << 8) |
+                   static_cast<uint32_t>(timestampBuffer[0]);
   return true;
 }
 
@@ -726,7 +860,7 @@ inline float ICM42605PSensor::toGyroFloat(const int16_t rawGyro) {
 As mentioned in section "4.13. Digital output temperature sensor", temperature
 conversion changes according to the source of measurements
 */
-inline float ICM42605PSensor::toFIFOTempFloat(const int16_t rawTemp) {
+inline float ICM42605PSensor::toFIFOTempFloat(const int8_t rawTemp) {
   return 25 + rawTemp / 2.07; // °C
 }
 inline float ICM42605PSensor::toRegistersTempFloat(const int16_t rawTemp) {
@@ -754,6 +888,51 @@ inline uint32_t ICM42605PSensor::getNextSeq() {
 }
 inline void ICM42605PSensor::resetNextSeq() {
   this->nextSeq.store(0, std::memory_order_relaxed);
+}
+
+bool ICM42605PSensor::writeAndVerifyRegister(const uint8_t address,
+                                             const uint8_t defaultValue,
+                                             const uint8_t newValue,
+                                             const uint8_t mask) {
+  /*
+  Purpose: detect communication errors or a damaged sensor digital front-end
+  First, check that the register has the default value as specified in the
+  datasheet. Then write the new value and verify that the register reflects the
+  change. A mask is provided to specify which bits should be verified (reserved
+  bits are ignored).
+  Warning!: only use this function on read/write registers
+  */
+  std::array<uint8_t, 1> buffer;
+  if (!this->readRegisters(address, buffer)) {
+    this->logger->error("Failed to read register (default check): %02X",
+                        address);
+    return false;
+  }
+  if ((buffer[0] & mask) != (defaultValue & mask)) {
+    this->logger->error(
+        "Register: %02X does not have the expected default value. "
+        "Expected: %02X, Read: %02X",
+        address, defaultValue, buffer[0]);
+    return false;
+  }
+  if (!this->writeRegister(address, newValue)) {
+    this->logger->error("Failed to write register: %02X", address);
+    return false;
+  }
+  rtosTaskDelay(pdMS_TO_TICKS(
+      5)); // Small delay to allow the register write to take effect
+  if (!this->readRegisters(address, buffer)) {
+    this->logger->error("Failed to read register (after write): %02X", address);
+    return false;
+  }
+  if ((buffer[0] & mask) != (newValue & mask)) {
+    this->logger->error(
+        "Register: %02X does not have the expected value after write. "
+        "Expected: %02X, Read: %02X",
+        address, newValue, buffer[0]);
+    return false;
+  }
+  return true;
 }
 
 template <std::size_t N>

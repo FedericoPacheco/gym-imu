@@ -289,6 +289,48 @@ TEST(
 }
 
 TEST(MPU6050Sensor_onReadTaskNotification,
+     SetsTemperatureFromRegisterAndDefaultTimestampOnEverySample) {
+  auto deps = buildDefaultDependencies();
+  auto *runner =
+      static_cast<DeterministicNotificationRunner *>(deps.runner.get());
+  auto *sensor = deps.sensor.get();
+  auto *pipe = deps.pipe.get();
+  MPU6050Sensor *instance = getInstanceWith(std::move(deps));
+  std::vector<IMUSample> pushed;
+
+  EXPECT_CALL(*sensor, resetFIFO()).Times(1); // beginAsync() call
+  EXPECT_CALL(*sensor, getFIFOCount()).WillOnce(Return(2 * FIFO_PACKET_SIZE));
+  EXPECT_CALL(*sensor, lastError()).WillOnce(Return(ESP_OK));
+  // 3400 / 340 + 36.53 = 46.53 °C, read once per batch
+  EXPECT_CALL(*sensor, temperature(_))
+      .Times(1)
+      .WillOnce(Invoke([](int16_t *temp) {
+        *temp = 3400;
+        return ESP_OK;
+      }));
+  EXPECT_CALL(*sensor, readFIFO(FIFO_PACKET_SIZE, _))
+      .Times(2)
+      .WillRepeatedly(Invoke(fillDeterministicFIFOPacket));
+  EXPECT_CALL(*pipe, push(_))
+      .Times(2)
+      .WillRepeatedly(Invoke([&pushed](const IMUSample &sample) {
+        pushed.push_back(sample);
+        return true;
+      }));
+
+  instance->beginAsync();
+  runner->notify();
+  runner->runOneStep();
+  instance->requestStopAsync();
+
+  ASSERT_EQ(pushed.size(), 2u);
+  for (const auto &sample : pushed) {
+    EXPECT_NEAR(sample.T, 46.53f, 1e-3f);
+    EXPECT_EQ(sample.t, 0u);
+  }
+}
+
+TEST(MPU6050Sensor_onReadTaskNotification,
      ConvertsRawBytesAndPushesSampleWithGravityScaling) {
   auto deps = buildDefaultDependencies();
   auto *runner =

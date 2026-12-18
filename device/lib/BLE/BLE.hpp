@@ -130,7 +130,7 @@ private:
     BLE *initializingInstance;
     SemaphoreHandle_t semaphoreHandle;
     StaticSemaphore_t semaphoreControlBlock;
-    portMUX_TYPE mux;
+    portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
   } static instanceState;
 
   struct BLEAddress {

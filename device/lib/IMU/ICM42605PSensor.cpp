@@ -156,11 +156,6 @@ std::optional<IMUSample> ICM42605PSensor::readSync() {
                    .t = timestampTicks,
                    .T = this->toRegistersTempFloat(rawTemp)};
 
-  // this->logger->debug(
-  //     "Sync read: raw packet: a=[0x%02X, 0x%02X, 0x%02X, 0x%02X, "
-  //     "0x%02X, 0x%02X], w=[0x%02X, 0x%02X, 0x%02X, 0x%02X, 0x%02X, 0x%02X]",
-  //     buffer[0], buffer[1], buffer[2], buffer[3], buffer[4], buffer[5],
-  //     buffer[6], buffer[7], buffer[8], buffer[9], buffer[10], buffer[11]);
   this->logger->debug("Sync read: final sample: seq=%u, t=%u us, T=%.2f C, "
                       "a=<%.3f, %.3f, %.3f> m/s2, w=<%.3f, %.3f, %.3f> deg/s",
                       sample.seq, sample.t, sample.T, sample.a.x, sample.a.y,
@@ -426,28 +421,6 @@ bool ICM42605PSensor::configureSensor() {
   }
 
   /*
-  Summary: configure FIFO read behavior and watermark interrupt
-  Bits:
-    7:  0 (reserved)
-    6:  0 (partial reads disabled)
-    5:  1 (trigger interrupt when packetCount >= watermark)
-    4:  0 (reserved)
-    3:  0 (frame syncronization ("FSYNC") disabled)
-    2:  0 (don't save temperature data)
-    1:  0 (don't save gyro data)
-    0:  0 (don't save accel data)
-  Note: temperature/gyro/accel data storage in FIFO is enabled later by calling
-  enableFIFO(). Despite streaming being enabled, data is not stored as indicated
-  in the section "6.2. FIFO header": "Note at least HEADER_ACCEL or HEADER_GYRO
-  must be set for a sensor data packet to be set."
-  */
-  if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::FIFO_CONFIG1,
-                                    0x00, 0b00100000, 0b01101111)) {
-    this->logger->error("Failed to configure FIFO_CONFIG1 register.");
-    return false;
-  }
-
-  /*
   Summary: set upper and lower bytes of FIFO watermark
   Packet size: 16 bytes
   Queue capacity: (2048-16*2)/16 = 126 packets (1.26s of data at 100Hz sampling
@@ -563,6 +536,9 @@ void ICM42605PSensor::onReadTaskNotification(void *arg,
     // Drain remaining FIFO samples, either one or multiple batches
     auto sampleCount = self->getFIFOSampleCount();
     while (sampleCount > 0) {
+      self->logger->debug(
+          "Read task: draining FIFO. Packet count = %d. Lost packets = %d",
+          sampleCount, lostPacketCount);
       if (!self->batchReadFIFO(sampleCount)) {
         self->logger->error("Failed to batch read FIFO.");
         break;
@@ -574,7 +550,6 @@ void ICM42605PSensor::onReadTaskNotification(void *arg,
     if (lostPacketCount > 0) {
       self->logger->warn("Read task: packets lost count = %d", lostPacketCount);
     }
-
     self->logger->debug("Notifying coordinator that sampling has finished");
     self->setState(IMUSensorPort::State::IDLE);
     // Assumes the coordinator calls requestStopAsync() once per sampling cycle.
@@ -589,18 +564,22 @@ void ICM42605PSensor::onReadTaskNotification(void *arg,
 
 bool ICM42605PSensor::enableFIFO() {
   /*
-  Summary: enable data storage in FIFO
+  Summary: enable writes to FIFO and watermark interrupt
   Bits:
-    7,6,5,4,3: 00100 (previous config)
-    2:             1 (save temperature data)
-    1:             1 (save gyro data)
-    0:             1 (save accel data)
+    7:  0 (reserved)
+    6:  1 (partial reads enabled)
+    5:  1 (trigger interrupt when packetCount >= watermark)
+    4:  0 (reserved)
+    3:  0 (frame syncronization ("FSYNC") disabled)
+    2:  1 (save temperature data)
+    1:  1 (save gyro data)
+    0:  1 (save accel data)
   Note: FIFO config can be changed "on the fly" as indicated in the section
   "6.4. FIFO configuration registers": "The values of these bits may change
   while the FIFO is being filled without corruption of the FIFO"
   */
-  if (!this->writeRegister(ICM42605PSensor::Registers::FIFO_CONFIG1,
-                           0b01100111)) {
+  if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::FIFO_CONFIG1,
+                                    0x00, 0b01100111, 0b01101111)) {
     this->logger->error(
         "Failed to enable FIFO writes by writing to FIFO_CONFIG1 register.");
     return false;
@@ -609,12 +588,23 @@ bool ICM42605PSensor::enableFIFO() {
 }
 bool ICM42605PSensor::disableFIFO() {
   /*
-  Use same value as in configureSensor(). Remaining packets can still be read
-  provided that FIFO is not in "bypass mode" (see FIFO_CONFIG) or the FIFO is
-  flushed (see SIGNAL_PATH_RESET)
+  Summary: disable writes to FIFO
+  Bits:
+    7:  0 (reserved)
+    6:  0 (partial reads disabled)
+    5:  0 (disable trigger interrupt when packetCount >= watermark)
+    4:  0 (reserved)
+    3:  0 (frame syncronization ("FSYNC") disabled)
+    2:  0 (don't save temperature data)
+    1:  0 (don't save gyro data)
+    0:  0 (don't save accel data)
+  Notes:
+  Remaining packets can still be read provided that FIFO is not in "bypass
+  mode" (see FIFO_CONFIG) or the FIFO is flushed (see SIGNAL_PATH_RESET).
+  The previous value from enableFIFO() is used as the "default value".
   */
-  if (!this->writeRegister(ICM42605PSensor::Registers::FIFO_CONFIG1,
-                           0b01100000)) {
+  if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::FIFO_CONFIG1,
+                                    0b01100111, 0x00, 0b01101111)) {
     this->logger->error(
         "Failed to disable FIFO writes by writing to FIFO_CONFIG1 register.");
     return false;
@@ -664,8 +654,6 @@ bool ICM42605PSensor::batchReadFIFO(int32_t sampleCount) {
     this->fifoTimestampUs = 0;
   }
 
-  std::array<uint8_t, ICM42605PSensor::FIFO_BUFFER_SIZE_BYTES> fifoDataBuffer;
-
   if (sampleCount < 0) {
     this->logger->error("Invalid sample count.");
     return false;
@@ -674,9 +662,9 @@ bool ICM42605PSensor::batchReadFIFO(int32_t sampleCount) {
     return true;
   }
 
+  std::array<uint8_t, ICM42605PSensor::FIFO_BUFFER_SIZE_BYTES> fifoDataBuffer;
   const std::size_t fifoReadSampleSize =
       std::min(static_cast<int>(sampleCount), IMU_READ_TASK_MAX_BATCH);
-
   const bool readResult = this->readRegisters(
       ICM42605PSensor::Registers::FIFO_DATA, fifoDataBuffer,
       fifoReadSampleSize * ICM42605PSensor::FIFO_PACKET_SIZE_BYTES);
@@ -728,16 +716,8 @@ bool ICM42605PSensor::parseFIFOPacket(
   const auto isGyroPresent = (header & 0b00100000);
   const auto isTimestampPresent = (header & 0b00001100) == 0b00001000;
   if (isFifoEmpty || !isAccelPresent || !isGyroPresent || !isTimestampPresent) {
-    this->logger->warn(
-        "FIFO packet is incomplete or invalid. Header: 0x%02X. Packet: 0x%02X "
-        "0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X "
-        "0x%02X 0x%02X 0x%02X",
-        header, buffer[startIdx + 0], buffer[startIdx + 1],
-        buffer[startIdx + 2], buffer[startIdx + 3], buffer[startIdx + 4],
-        buffer[startIdx + 5], buffer[startIdx + 6], buffer[startIdx + 7],
-        buffer[startIdx + 8], buffer[startIdx + 9], buffer[startIdx + 10],
-        buffer[startIdx + 11], buffer[startIdx + 12], buffer[startIdx + 13],
-        buffer[startIdx + 14], buffer[startIdx + 15]);
+    this->logger->warn("FIFO packet is incomplete or invalid. Header: 0x%02X.",
+                       header);
     return false;
   }
 
@@ -768,13 +748,6 @@ bool ICM42605PSensor::parseFIFOPacket(
   sample.t = this->unwrapFIFOTimestamp(rawTimestamp);
   sample.T = this->toFIFOTempFloat(rawTemp);
 
-  // this->logger->debug(
-  //     "Read task: raw packet: a=[0x%02X, 0x%02X, 0x%02X, 0x%02X, "
-  //     "0x%02X, 0x%02X], w=[0x%02X, 0x%02X, 0x%02X, 0x%02X, 0x%02X, 0x%02X]",
-  //     buffer[startIdx + 1], buffer[startIdx + 2], buffer[startIdx + 3],
-  //     buffer[startIdx + 4], buffer[startIdx + 5], buffer[startIdx + 6],
-  //     buffer[startIdx + 7], buffer[startIdx + 8], buffer[startIdx + 9],
-  //     buffer[startIdx + 10], buffer[startIdx + 11], buffer[startIdx + 12]);
   this->logger->debug("Read task: final sample: seq=%u, t=%u us, T=%.2f C, "
                       "a=<%.3f, %.3f, %.3f> m/s2, w=<%.3f, %.3f, %.3f> deg/s",
                       sample.seq, sample.t, sample.T, sample.a.x, sample.a.y,

@@ -18,10 +18,6 @@ class IMUSampleReceiver:
     # Device sends batches of IMU samples within each BLE notification as raw bytes in little-endian format.
     # Refer to IMUSensorPort.hpp for the exact C++ struct
     # Docs: https://docs.python.org/3/library/struct.html
-    # DATA FORMAT
-    # Device sends batches of IMU samples within each BLE notification as raw bytes in little-endian format.
-    # Refer to IMUSensorPort.hpp for the exact C++ struct
-    # Docs: https://docs.python.org/3/library/struct.html
     IMU_SAMPLE_STRUCT = struct.Struct(
         "<ffffffIIf"
     )  # 6 floats (accel, gyro), 2 unsigned ints (seq, t), 1 float (T)
@@ -135,6 +131,7 @@ class IMUSampleReceiver:
         self.wQueue = deque()
         self.tQueue = deque()
         self.TQueue = deque()
+        self.logQueue = deque()
         self.notificationCount = 0
         self.totalNotificationCount = 0
 

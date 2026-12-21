@@ -99,7 +99,7 @@ extern "C" void app_main() {
     return;
   }
 
-  UARTLogger imuLogger("IMU", LogLevel::INFO);
+  UARTLogger imuLogger("IMU", LogLevel::DEBUG);
   auto imuRunner = std::make_unique<FreeRTOSNotificationRunner>(
       "readTask", IMU_READ_TASK_STACK_SIZE, IMU_READ_TASK_PRIORITY);
   IMUSensorPort *imu = ICM42605PSensor::getInstance(

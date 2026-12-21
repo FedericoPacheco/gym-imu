@@ -157,6 +157,11 @@
 - [Inter-Integrated Circuit (I2C)](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/peripherals/i2c.html#)
 - [I2C Master Driver: examples](https://github.com/espressif/esp-idf/tree/master/examples/peripherals/i2c)
 
+#### IMUs
+
+- [Github: Invensense reference drivers for ICM* sensors](https://github.com/orgs/tdk-invn-oss/repositories)
+- [Github: motion.mcu.icm45686.driver - Invensense](https://github.com/tdk-invn-oss/motion.mcu.icm45686.driver/tree/main)
+
 ## Signal processing
 
 Mainly referenced on Jupyter Notebooks. The remaining ones are left here.

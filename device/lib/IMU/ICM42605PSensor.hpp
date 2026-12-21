@@ -41,9 +41,6 @@ Espressif docs:
 https://docs.espressif.com/projects/esp-idf/en/release-v5.5/esp32s3/api-reference/peripherals/i2c.html
 */
 
-// TODO: test IMUsample / timestamp changes on the hardware
-
-// TODO: implement self-test (actuate, sample, and compare to factory values)
 // TODO: write port for driver/i2c_master
 // TODO: write unit tests where possible
 // TODO: tweak FIFO watermark for performance
@@ -75,9 +72,11 @@ private:
   static constexpr uint32_t FIFO_PACKET_SIZE_BYTES = 16;
   static constexpr uint32_t FIFO_BUFFER_SIZE_BYTES =
       IMU_READ_TASK_MAX_BATCH * FIFO_PACKET_SIZE_BYTES;
+  static constexpr int16_t INVALID_SAMPLE_RAW_VALUE = -32768;
 
-  static constexpr uint8_t REG_BANK_0 = 0b000;
-  static constexpr uint8_t REG_BANK_1 = 0b001;
+  static constexpr uint8_t REG_BANK_0 = 0x00;
+  static constexpr uint8_t REG_BANK_1 = 0x01;
+  static constexpr uint8_t REG_BANK_2 = 0x02;
   enum Registers : uint8_t {
     // Accesible from all register banks:
     REG_BANK_SEL = 0x76,
@@ -87,7 +86,10 @@ private:
     SIGNAL_PATH_RESET = 0x4b,
     PWR_MGMT0 = 0x4e,
     GYRO_CONFIG0 = 0x4f,
+    GYRO_CONFIG1 = 0x51,
     ACCEL_CONFIG0 = 0x50,
+    ACCEL_CONFIG1 = 0x53,
+    GYRO_ACCEL_CONFIG0 = 0x52,
     INT_CONFIG = 0x14,
     INT_CONFIG1 = 0x64,
     INT_SOURCE0 = 0x65,
@@ -97,6 +99,7 @@ private:
     FIFO_CONFIG1 = 0x5f,
     FIFO_CONFIG2 = 0x60,
     FIFO_CONFIG3 = 0x61,
+    SELF_TEST_CONFIG = 0x70,
     TEMP_DATA1 = 0x1d,
     TEMP_DATA0 = 0x1e,
     ACCEL_DATA_X1 = 0x1f,
@@ -116,8 +119,15 @@ private:
     FIFO_DATA = 0x30,
     FIFO_LOST_PKT0 = 0x6c,
     FIFO_LOST_PKT1 = 0x6d,
-    // Bank 1 (select with REG_BANK_SEL first):
+    // Bank 1
     TMSTVAL0 = 0x62,
+    XG_ST_DATA = 0x5f,
+    YG_ST_DATA = 0x60,
+    ZG_ST_DATA = 0x61,
+    // Bank 2
+    XA_ST_DATA = 0x3b,
+    YA_ST_DATA = 0x3c,
+    ZA_ST_DATA = 0x3d
   };
 
   ICM42605PSensor(
@@ -136,20 +146,18 @@ private:
   uint32_t clockSpeedHz;
   i2c_master_bus_handle_t busHandle;
   i2c_master_dev_handle_t deviceHandle;
-
-  struct InstanceState {
-    std::unique_ptr<ICM42605PSensor> instance;
-    SemaphoreHandle_t semaphoreHandle;
-    StaticSemaphore_t semaphoreControlBlock;
-    portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
-  } static instanceState;
-
   std::atomic<State> state{State::IDLE};
   std::atomic<uint32_t> nextSeq{0};
   std::atomic<bool> fifoTimestampResetRequested{false};
   bool hasFIFOTimestamp = false;
   uint16_t lastFIFOTimestampRaw = 0;
   uint32_t fifoTimestampUs = 0;
+  struct InstanceState {
+    std::unique_ptr<ICM42605PSensor> instance;
+    SemaphoreHandle_t semaphoreHandle;
+    StaticSemaphore_t semaphoreControlBlock;
+    portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+  } static instanceState;
 
   // Initialization
   static std::unique_ptr<ICM42605PSensor>
@@ -196,9 +204,14 @@ private:
   uint32_t getNextSeq();
   void resetNextSeq();
 
-  // Communication helpers
+  // Sensor integrity
   bool writeAndVerifyRegister(const uint8_t address, const uint8_t defaultValue,
                               const uint8_t newValue, const uint8_t mask);
+  void selfTest();
+  std::tuple<bool, std::array<float, 3>, std::array<float, 3>>
+  getMeanSensorValues(uint32_t n = 200);
+
+  // Communication helpers
   template <std::size_t N>
   bool readRegisters(const uint8_t startAddress,
                      std::array<uint8_t, N> &outputBuffer,

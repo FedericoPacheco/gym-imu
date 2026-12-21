@@ -5,38 +5,6 @@ ICM42605PSensor::InstanceState ICM42605PSensor::instanceState = {};
 // -----------------------------------------------------------------------------------
 // Public methods
 
-std::unique_ptr<ICM42605PSensor> ICM42605PSensor::create(
-    LoggerPort *logger,
-    std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
-    TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
-    gpio_num_t SCLPin, gpio_num_t SDAPin, gpio_num_t INTPin,
-    uint32_t clockSpeedHz) {
-
-  if (!logger || !outputPipe || !runner || !coordinator)
-    return nullptr;
-
-  std::unique_ptr<ICM42605PSensor> imu(new (std::nothrow) ICM42605PSensor(
-      logger, outputPipe, coordinator, std::move(runner), SCLPin, SDAPin,
-      INTPin, clockSpeedHz));
-  if (!imu)
-    return nullptr;
-
-  if (!imu->initializeI2CBus())
-    return nullptr;
-  if (!imu->addSensorToI2CBus())
-    return nullptr;
-  if (!imu->testConnection())
-    return nullptr;
-  if (!imu->startTask())
-    return nullptr;
-  if (!imu->configureInterrupts())
-    return nullptr;
-  if (!imu->configureSensor())
-    return nullptr;
-
-  return imu;
-}
-
 ICM42605PSensor *ICM42605PSensor::getInstance(
     LoggerPort *logger,
     std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
@@ -139,12 +107,40 @@ std::optional<IMUSample> ICM42605PSensor::readSync() {
   }
 
   const auto rawTemp = this->toInt16(buffer[0], buffer[1]);
+  if (rawTemp == INVALID_SAMPLE_RAW_VALUE) {
+    this->logger->error("Invalid temperature sample.");
+    return std::nullopt;
+  }
   const auto rawAccelX = this->toInt16(buffer[2], buffer[3]);
+  if (rawAccelX == INVALID_SAMPLE_RAW_VALUE) {
+    this->logger->error("Invalid accel X sample.");
+    return std::nullopt;
+  }
   const auto rawAccelY = this->toInt16(buffer[4], buffer[5]);
+  if (rawAccelY == INVALID_SAMPLE_RAW_VALUE) {
+    this->logger->error("Invalid accel Y sample.");
+    return std::nullopt;
+  }
   const auto rawAccelZ = this->toInt16(buffer[6], buffer[7]);
+  if (rawAccelZ == INVALID_SAMPLE_RAW_VALUE) {
+    this->logger->error("Invalid accel Z sample.");
+    return std::nullopt;
+  }
   const auto rawGyroRoll = this->toInt16(buffer[8], buffer[9]);
+  if (rawGyroRoll == INVALID_SAMPLE_RAW_VALUE) {
+    this->logger->error("Invalid gyro roll sample.");
+    return std::nullopt;
+  }
   const auto rawGyroPitch = this->toInt16(buffer[10], buffer[11]);
+  if (rawGyroPitch == INVALID_SAMPLE_RAW_VALUE) {
+    this->logger->error("Invalid gyro pitch sample.");
+    return std::nullopt;
+  }
   const auto rawGyroYaw = this->toInt16(buffer[12], buffer[13]);
+  if (rawGyroYaw == INVALID_SAMPLE_RAW_VALUE) {
+    this->logger->error("Invalid gyro yaw sample.");
+    return std::nullopt;
+  }
 
   IMUSample sample{.a{.x = this->toAccelFloat(rawAccelX),
                       .y = this->toAccelFloat(rawAccelY),
@@ -203,6 +199,39 @@ void ICM42605PSensor::requestStopAsync() {
 
 // -----------------------------------------------------------------------------------
 // Private methods
+
+std::unique_ptr<ICM42605PSensor> ICM42605PSensor::create(
+    LoggerPort *logger,
+    std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
+    TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
+    gpio_num_t SCLPin, gpio_num_t SDAPin, gpio_num_t INTPin,
+    uint32_t clockSpeedHz) {
+
+  if (!logger || !outputPipe || !runner || !coordinator)
+    return nullptr;
+
+  std::unique_ptr<ICM42605PSensor> imu(new (std::nothrow) ICM42605PSensor(
+      logger, outputPipe, coordinator, std::move(runner), SCLPin, SDAPin,
+      INTPin, clockSpeedHz));
+  if (!imu)
+    return nullptr;
+
+  if (!imu->initializeI2CBus())
+    return nullptr;
+  if (!imu->addSensorToI2CBus())
+    return nullptr;
+  if (!imu->testConnection())
+    return nullptr;
+  imu->selfTest();
+  if (!imu->startTask())
+    return nullptr;
+  if (!imu->configureInterrupts())
+    return nullptr;
+  if (!imu->configureSensor())
+    return nullptr;
+
+  return imu;
+}
 
 ICM42605PSensor::ICM42605PSensor(
     LoggerPort *logger,
@@ -395,7 +424,7 @@ bool ICM42605PSensor::configureSensor() {
   /*
   Summary: define invalid sample value and fifo count format
   Bits:
-    7:    0 (invalid sample value = -32768)
+    7:    0 (invalid sample raw value = -32768)
     6:    1 (fifo count reported in records/packets)
     5:    1 (default, big endian fifo count)
     4:    1 (default, big endian sensor data)
@@ -536,9 +565,8 @@ void ICM42605PSensor::onReadTaskNotification(void *arg,
     // Drain remaining FIFO samples, either one or multiple batches
     auto sampleCount = self->getFIFOSampleCount();
     while (sampleCount > 0) {
-      self->logger->debug(
-          "Read task: draining FIFO. Packet count = %d. Lost packets = %d",
-          sampleCount, lostPacketCount);
+      self->logger->debug("Read task: draining FIFO. Packet count = %d",
+                          sampleCount);
       if (!self->batchReadFIFO(sampleCount)) {
         self->logger->error("Failed to batch read FIFO.");
         break;
@@ -724,16 +752,40 @@ bool ICM42605PSensor::parseFIFOPacket(
   // Similar to readSync() implementation
   const auto rawAccelX =
       this->toInt16(buffer[startIdx + 1], buffer[startIdx + 2]);
+  if (rawAccelX == INVALID_SAMPLE_RAW_VALUE) {
+    this->logger->error("Invalid accel X sample.");
+    return false;
+  }
   const auto rawAccelY =
       this->toInt16(buffer[startIdx + 3], buffer[startIdx + 4]);
+  if (rawAccelY == INVALID_SAMPLE_RAW_VALUE) {
+    this->logger->error("Invalid accel Y sample.");
+    return false;
+  }
   const auto rawAccelZ =
       this->toInt16(buffer[startIdx + 5], buffer[startIdx + 6]);
+  if (rawAccelZ == INVALID_SAMPLE_RAW_VALUE) {
+    this->logger->error("Invalid accel Z sample.");
+    return false;
+  }
   const auto rawGyroRoll =
       this->toInt16(buffer[startIdx + 7], buffer[startIdx + 8]);
+  if (rawGyroRoll == INVALID_SAMPLE_RAW_VALUE) {
+    this->logger->error("Invalid gyro roll sample.");
+    return false;
+  }
   const auto rawGyroPitch =
       this->toInt16(buffer[startIdx + 9], buffer[startIdx + 10]);
+  if (rawGyroPitch == INVALID_SAMPLE_RAW_VALUE) {
+    this->logger->error("Invalid gyro pitch sample.");
+    return false;
+  }
   const auto rawGyroYaw =
       this->toInt16(buffer[startIdx + 11], buffer[startIdx + 12]);
+  if (rawGyroYaw == INVALID_SAMPLE_RAW_VALUE) {
+    this->logger->error("Invalid gyro yaw sample.");
+    return false;
+  }
   const auto rawTemp = static_cast<int8_t>(buffer[startIdx + 13]);
   const auto rawTimestamp =
       this->toUInt16(buffer[startIdx + 14], buffer[startIdx + 15]);
@@ -908,6 +960,278 @@ bool ICM42605PSensor::writeAndVerifyRegister(const uint8_t address,
   return true;
 }
 
+/*
+Intent: perform a test of the mechanical and electrical integrity of the sensors
+without physical movemement. To do it, call the function from create() with the
+the sensor/board wired to the computer, lying stationary, with the z axis
+facing upwards, and evaluate the results printed to the console after
+completion.
+Sources:
+- Application note: "IAM-20680xx, IAM-20380xx, IAM-20381xx Accel and Gyro
+Self-Test Implementation" (in docs/assets/datasheets)
+- Reference implementation (limited reuse, Invensense copyright):
+https://github.com/MicrochipTech/ml-samd21-iot-imu-data-logger/blob/main/firmware/Icm426xx/Icm426xxSelfTest.c
+*/
+void ICM42605PSensor::selfTest() {
+  this->logger->debug("Starting self-test.");
+
+  // 1. Configure sensors trying to match the configuration used during
+  // the manufacturing self-test
+
+  // Gyro: +-250dps, 1kHz ODR
+  // Accel: +-2g, 1kHz ODR
+  if (!this->writeRegister(ICM42605PSensor::Registers::GYRO_CONFIG0,
+                           0b01100110) ||
+      !this->writeRegister(ICM42605PSensor::Registers::ACCEL_CONFIG0,
+                           0b01100110)) {
+    this->logger->error("Self test: failed to configure scales and ODR.");
+    return;
+  }
+  // Gyro: third order UI filter, 100Hz = max{400Hz,ODR} bandwidth
+  // Accel: third order UI filter, 100Hz bandwidth
+  if (!this->writeRegister(ICM42605PSensor::Registers::GYRO_CONFIG1,
+                           0b10101010) ||
+      !this->writeRegister(ICM42605PSensor::Registers::ACCEL_CONFIG1,
+                           0b00010101) ||
+      !this->writeRegister(ICM42605PSensor::Registers::GYRO_ACCEL_CONFIG0,
+                           0x44)) {
+    this->logger->error("Self test: failed to configure UI filters.");
+    return;
+  }
+
+  // 2. Turn on sensors in low noise mode and sample them on regular operation
+  if (!this->writeRegister(ICM42605PSensor::Registers::PWR_MGMT0, 0b00001111)) {
+    this->logger->error(
+        "Self test: failed to turn on sensors in low noise mode.");
+    return;
+  }
+  rtosTaskDelay(pdMS_TO_TICKS(
+      100)); // At least 200 us without register writes and 45ms gyro turned on
+  auto [samplingSucceeded, accelRegularMeans, gyroRegularMeans] =
+      this->getMeanSensorValues();
+  if (!samplingSucceeded) {
+    this->logger->error("Self test: failed to sample regular sensor values.");
+    return;
+  }
+
+  // 3. Enable self-test for both sensors (actuate internal spring-masses) and
+  // sample them again
+  if (!this->writeRegister(ICM42605PSensor::Registers::SELF_TEST_CONFIG,
+                           0b01111111)) {
+    this->logger->error("Self test: failed to enable self-test.");
+    return;
+  }
+  rtosTaskDelay(pdMS_TO_TICKS(250));
+  auto [samplingSucceededSelfTest, accelSelfTestMeans, gyroSelfTestMeans] =
+      this->getMeanSensorValues();
+  if (!samplingSucceededSelfTest) {
+    this->logger->error("Self test: failed to sample self-test sensor values.");
+    return;
+  }
+
+  // 4. Read self-test results generated during manufacturing
+  std::array<uint8_t, 3> rawGyroFactorySelfTestResult;
+  if (!this->writeRegister(ICM42605PSensor::Registers::REG_BANK_SEL,
+                           ICM42605PSensor::REG_BANK_1) ||
+      !this->readRegisters(ICM42605PSensor::Registers::XG_ST_DATA,
+                           rawGyroFactorySelfTestResult)) {
+    this->logger->error("Self test: failed to read gyro self-test results.");
+    return;
+  }
+  std::array<uint8_t, 3> rawAccelFactorySelfTestResult;
+  if (!this->writeRegister(ICM42605PSensor::Registers::REG_BANK_SEL,
+                           ICM42605PSensor::REG_BANK_2) ||
+      !this->readRegisters(ICM42605PSensor::Registers::XA_ST_DATA,
+                           rawAccelFactorySelfTestResult)) {
+    this->logger->error(
+        "Self test: failed to read accelerometer accel self-test results.");
+    return;
+  }
+
+  // 5. Compute results
+
+  /*
+  Almost the same formula on both sources listed earlier.
+  Don't know exactly the rationale of the formula or why it works.
+  LSB (least significant bit) in this context refers to the minimal
+  increment/resolution that can be measured by an increment of 1 unit of the
+  sensor digital output.
+  */
+  auto normalizeLSB = [](float rawFactoryResult,
+                         uint32_t FS_SEL = 3 /* 250dps */) {
+    return std::round(2620.0f / std::pow(2.0f, 3.0f - FS_SEL) *
+                      std::pow(1.01f, rawFactoryResult - 1.0f));
+  };
+
+  /*
+  If factory self-test results are non-zero, use a relative response with
+  respect to those values to decide whether the test passes or not. As
+  a fallback, use absolute response thresholds chosen from both sources listed
+  earlier. Lastly, for gyro, evaluate offset response.
+  */
+  constexpr float MIN_RATIO_ACCEL = 0.5f;
+  constexpr float MAX_RATIO_ACCEL = 1.5f;
+  constexpr float MIN_ST_ACCEL_MG = 50;
+  constexpr float MAX_ST_ACCEL_MG = 1200;
+  auto getAccelSelfTestResult =
+      [this, &normalizeLSB](float &response, uint8_t rawFactorySelfTestResult) {
+        if (rawFactorySelfTestResult != 0) {
+          response /= normalizeLSB(rawFactorySelfTestResult);
+          return response > MIN_RATIO_ACCEL && response < MAX_RATIO_ACCEL;
+        } else {
+          float accelMiliG = this->toAccelFloat(response) / g * 1000;
+          return accelMiliG >= MIN_ST_ACCEL_MG && accelMiliG <= MAX_ST_ACCEL_MG;
+        }
+      };
+
+  constexpr float MIN_RATIO_GYRO = 0.5f;
+  constexpr float MIN_ST_GYRO_DPS = 60;
+  constexpr float MAX_ST_GYRO_OFFSET_DPS = 20;
+  auto getGyroSelfTestResult = [this, &normalizeLSB](
+                                   float &response, float regularMean,
+                                   uint8_t rawFactorySelfTestResult) {
+    bool result;
+    if (rawFactorySelfTestResult != 0) {
+      response /= normalizeLSB(rawFactorySelfTestResult);
+      result = response > MIN_RATIO_GYRO;
+    } else {
+      result = this->toGyroFloat(response) >= MIN_ST_GYRO_DPS;
+    }
+    result = result && this->toGyroFloat(regularMean) <= MAX_ST_GYRO_OFFSET_DPS;
+    return result;
+  };
+
+  std::array<float, 3> accelResponse = {
+      std::abs(accelSelfTestMeans[0] - accelRegularMeans[0]),
+      std::abs(accelSelfTestMeans[1] - accelRegularMeans[1]),
+      std::abs(accelSelfTestMeans[2] - accelRegularMeans[2])};
+  std::array<float, 3> gyroResponse = {
+      std::abs(gyroSelfTestMeans[0] - gyroRegularMeans[0]),
+      std::abs(gyroSelfTestMeans[1] - gyroRegularMeans[1]),
+      std::abs(gyroSelfTestMeans[2] - gyroRegularMeans[2])};
+
+  std::array<bool, 3> accelSelfTestPassed = {
+      getAccelSelfTestResult(accelResponse[0],
+                             rawAccelFactorySelfTestResult[0]),
+      getAccelSelfTestResult(accelResponse[1],
+                             rawAccelFactorySelfTestResult[1]),
+      getAccelSelfTestResult(accelResponse[2],
+                             rawAccelFactorySelfTestResult[2])};
+
+  std::array<bool, 3> gyroSelfTestPassed = {
+      getGyroSelfTestResult(gyroResponse[0], gyroRegularMeans[0],
+                            rawGyroFactorySelfTestResult[0]),
+      getGyroSelfTestResult(gyroResponse[1], gyroRegularMeans[1],
+                            rawGyroFactorySelfTestResult[1]),
+      getGyroSelfTestResult(gyroResponse[2], gyroRegularMeans[2],
+                            rawGyroFactorySelfTestResult[2])};
+
+  const std::array<const char *, 3> axes = {"X", "Y", "Z"};
+  for (uint32_t i = 0; i < 3; i++) {
+    if (accelSelfTestPassed[i])
+      this->logger->debug("Accelerometer %s-axis self-test passed.", axes[i]);
+    else
+      this->logger->warn("Accelerometer %s-axis self-test failed.", axes[i]);
+  }
+  for (uint32_t i = 0; i < 3; i++) {
+    if (gyroSelfTestPassed[i])
+      this->logger->debug("Gyroscope %s-axis self-test passed.", axes[i]);
+    else
+      this->logger->warn("Gyroscope %s-axis self-test failed.", axes[i]);
+  }
+
+  this->logger->debug(
+      "Self-test results:"
+      "\nOnline accel = [%.6f, %.6f, %.6f]"
+      "\nRaw factory accel = [%d, %d, %d]"
+      "\nOnline gyro = [%.6f, %.6f, %.6f]"
+      "\nRaw factory gyro = [%d, %d, %d]",
+      accelResponse[0], accelResponse[1], accelResponse[2],
+      rawAccelFactorySelfTestResult[0], rawAccelFactorySelfTestResult[1],
+      rawAccelFactorySelfTestResult[2], gyroResponse[0], gyroResponse[1],
+      gyroResponse[2], rawGyroFactorySelfTestResult[0],
+      rawGyroFactorySelfTestResult[1], rawGyroFactorySelfTestResult[2]);
+
+  // 6. Restore defaults where necessary. As configureSensor() is called later
+  // and performs a reset (guarantee this!), switching back to bank 0 is
+  // sufficient.
+  this->writeRegister(ICM42605PSensor::Registers::REG_BANK_SEL,
+                      ICM42605PSensor::REG_BANK_0);
+  // this->writeRegister(ICM42605PSensor::Registers::SELF_TEST_CONFIG, 0x00);
+  // this->writeRegister(ICM42605PSensor::Registers::GYRO_ACCEL_CONFIG0, 0x11);
+  // this->writeRegister(ICM42605PSensor::Registers::GYRO_CONFIG1, 0x16);
+  // this->writeRegister(ICM42605PSensor::Registers::ACCEL_CONFIG1, 0x0d);
+  // this->writeRegister(ICM42605PSensor::Registers::GYRO_CONFIG0, 0x06);
+  // this->writeRegister(ICM42605PSensor::Registers::ACCEL_CONFIG0, 0x06);
+
+  this->logger->debug("Self-test completed.");
+}
+std::tuple<bool, std::array<float, 3>, std::array<float, 3>>
+ICM42605PSensor::getMeanSensorValues(uint32_t n) {
+  constexpr float MAX_READ_FAILURES = 10;
+
+  std::array<int32_t, 3> accelSum = {0, 0, 0};
+  std::array<int32_t, 3> gyroSum = {0, 0, 0};
+  std::array<uint8_t, 12> buffer;
+  int16_t rawAccelX, rawAccelY, rawAccelZ, rawGyroRoll, rawGyroPitch,
+      rawGyroYaw;
+  uint32_t i = 0;
+  uint32_t readFailures = 0;
+  bool samplingSucceeded = true;
+  while (i < n) {
+    if (readFailures >= MAX_READ_FAILURES) {
+      this->logger->error("Exceeded maximum read failures.");
+      samplingSucceeded = false;
+      break;
+    }
+
+    if (!this->readRegisters(ICM42605PSensor::Registers::ACCEL_DATA_X1,
+                             buffer)) {
+      readFailures++;
+      continue;
+    }
+
+    rawAccelX = this->toInt16(buffer[0], buffer[1]);
+    rawAccelY = this->toInt16(buffer[2], buffer[3]);
+    rawAccelZ = this->toInt16(buffer[4], buffer[5]);
+    rawGyroRoll = this->toInt16(buffer[6], buffer[7]);
+    rawGyroPitch = this->toInt16(buffer[8], buffer[9]);
+    rawGyroYaw = this->toInt16(buffer[10], buffer[11]);
+
+    if (rawAccelX == INVALID_SAMPLE_RAW_VALUE ||
+        rawAccelY == INVALID_SAMPLE_RAW_VALUE ||
+        rawAccelZ == INVALID_SAMPLE_RAW_VALUE ||
+        rawGyroRoll == INVALID_SAMPLE_RAW_VALUE ||
+        rawGyroPitch == INVALID_SAMPLE_RAW_VALUE ||
+        rawGyroYaw == INVALID_SAMPLE_RAW_VALUE) {
+      readFailures++;
+      continue;
+    }
+
+    accelSum[0] += rawAccelX;
+    accelSum[1] += rawAccelY;
+    accelSum[2] += rawAccelZ;
+    gyroSum[0] += rawGyroRoll;
+    gyroSum[1] += rawGyroPitch;
+    gyroSum[2] += rawGyroYaw;
+
+    i++;
+
+    // At ODR = 1kHz, a fresh sample should be available every ~1ms.
+    // Use a bigger delay to guarantee there are no repeated reads
+    rtosTaskDelay(pdMS_TO_TICKS(10));
+  }
+
+  std::array<float, 3> accelMean = {0.0f, 0.0f, 0.0f};
+  std::array<float, 3> gyroMean = {0.0f, 0.0f, 0.0f};
+  for (uint32_t i = 0; i < 3; i++) {
+    accelMean[i] = static_cast<float>(accelSum[i]) / n;
+    gyroMean[i] = static_cast<float>(gyroSum[i]) / n;
+  }
+
+  return {samplingSucceeded, accelMean, gyroMean};
+}
+
 template <std::size_t N>
 bool ICM42605PSensor::readRegisters(const uint8_t startAddress,
                                     std::array<uint8_t, N> &outputBuffer,
@@ -934,7 +1258,6 @@ bool ICM42605PSensor::readRegisters(const uint8_t startAddress,
                             "I2C read transaction failed");
   return true;
 }
-
 bool ICM42605PSensor::writeRegister(const uint8_t address,
                                     const uint8_t value) {
   const std::array<uint8_t, 2> data = {address, value};

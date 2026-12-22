@@ -9,8 +9,8 @@ ICM42605PSensor *ICM42605PSensor::getInstance(
     LoggerPort *logger,
     std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
     TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
-    gpio_num_t SCLPin, gpio_num_t SDAPin, gpio_num_t INTPin,
-    uint32_t clockSpeedHz) {
+    std::unique_ptr<I2CMasterPort> i2c, gpio_num_t SCLPin, gpio_num_t SDAPin,
+    gpio_num_t INTPin, uint32_t clockSpeedHz) {
 
   if (ICM42605PSensor::instanceState.semaphoreHandle == nullptr) {
     rtosTaskEnterCritical(&ICM42605PSensor::instanceState.mux);
@@ -37,8 +37,8 @@ ICM42605PSensor *ICM42605PSensor::getInstance(
   }
   if (!ICM42605PSensor::instanceState.instance) {
     ICM42605PSensor::instanceState.instance = ICM42605PSensor::create(
-        logger, outputPipe, coordinator, std::move(runner), SCLPin, SDAPin,
-        INTPin, clockSpeedHz);
+        logger, outputPipe, coordinator, std::move(runner), std::move(i2c),
+        SCLPin, SDAPin, INTPin, clockSpeedHz);
   }
   ICM42605PSensor *instance = ICM42605PSensor::instanceState.instance.get();
   rtosSemaphoreGive(ICM42605PSensor::instanceState.semaphoreHandle);
@@ -70,13 +70,13 @@ ICM42605PSensor::~ICM42605PSensor() {
     this->runner->stop();
   }
   if (this->deviceHandle) {
-    if (i2c_master_bus_rm_device(this->deviceHandle) != ESP_OK) {
+    if (this->i2c->removeDevice(this->deviceHandle) != ESP_OK) {
       this->logger->error("Failed to remove sensor from I2C bus.");
     }
   }
   if (this->busHandle) {
     // Fine since the sensor is the only one using the bus
-    if (i2c_del_master_bus(this->busHandle) != ESP_OK) {
+    if (this->i2c->deleteMasterBus(this->busHandle) != ESP_OK) {
       this->logger->error("Failed to free I2C bus.");
       return;
     }
@@ -204,15 +204,15 @@ std::unique_ptr<ICM42605PSensor> ICM42605PSensor::create(
     LoggerPort *logger,
     std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
     TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
-    gpio_num_t SCLPin, gpio_num_t SDAPin, gpio_num_t INTPin,
-    uint32_t clockSpeedHz) {
+    std::unique_ptr<I2CMasterPort> i2c, gpio_num_t SCLPin, gpio_num_t SDAPin,
+    gpio_num_t INTPin, uint32_t clockSpeedHz) {
 
-  if (!logger || !outputPipe || !runner || !coordinator)
+  if (!logger || !outputPipe || !runner || !i2c || !coordinator)
     return nullptr;
 
   std::unique_ptr<ICM42605PSensor> imu(new (std::nothrow) ICM42605PSensor(
-      logger, outputPipe, coordinator, std::move(runner), SCLPin, SDAPin,
-      INTPin, clockSpeedHz));
+      logger, outputPipe, coordinator, std::move(runner), std::move(i2c),
+      SCLPin, SDAPin, INTPin, clockSpeedHz));
   if (!imu)
     return nullptr;
 
@@ -237,11 +237,12 @@ ICM42605PSensor::ICM42605PSensor(
     LoggerPort *logger,
     std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
     TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
-    gpio_num_t SCLPin, gpio_num_t SDAPin, gpio_num_t INTPin,
-    uint32_t clockSpeedHz)
+    std::unique_ptr<I2CMasterPort> i2c, gpio_num_t SCLPin, gpio_num_t SDAPin,
+    gpio_num_t INTPin, uint32_t clockSpeedHz)
     : logger(logger), outputPipe(outputPipe), coordinator(coordinator),
-      runner(std::move(runner)), SCLPin(SCLPin), SDAPin(SDAPin), INTPin(INTPin),
-      clockSpeedHz(clockSpeedHz), busHandle(nullptr), deviceHandle(nullptr) {}
+      runner(std::move(runner)), i2c(std::move(i2c)), SCLPin(SCLPin),
+      SDAPin(SDAPin), INTPin(INTPin), clockSpeedHz(clockSpeedHz),
+      busHandle(nullptr), deviceHandle(nullptr) {}
 
 bool ICM42605PSensor::initializeI2CBus() {
   this->logger->debug("Initializing I2C bus.");
@@ -257,7 +258,7 @@ bool ICM42605PSensor::initializeI2CBus() {
   masterBusConfig.flags.enable_internal_pullup = true;
 
   RETURN_FALSE_ON_ESP_ERROR(
-      i2c_new_master_bus(&masterBusConfig, &this->busHandle), this->logger,
+      this->i2c->newMasterBus(masterBusConfig, &this->busHandle), this->logger,
       "Failed to initialize I2C bus");
 
   this->logger->debug("I2C bus initialized successfully.");
@@ -273,9 +274,8 @@ bool ICM42605PSensor::addSensorToI2CBus() {
   deviceConfig.device_address = ICM42605PSensor::DEVICE_ADDRESS;
   deviceConfig.scl_speed_hz = this->clockSpeedHz;
 
-  RETURN_FALSE_ON_ESP_ERROR(i2c_master_bus_add_device(this->busHandle,
-                                                      &deviceConfig,
-                                                      &this->deviceHandle),
+  RETURN_FALSE_ON_ESP_ERROR(this->i2c->addDevice(this->busHandle, deviceConfig,
+                                                 &this->deviceHandle),
                             this->logger, "Failed to add sensor to I2C bus");
 
   this->logger->debug("Sensor added to I2C bus successfully.");
@@ -1249,7 +1249,7 @@ bool ICM42605PSensor::readRegisters(const uint8_t startAddress,
   // When multiple registers are read, the sensor auto-increments the register
   // address, allowing for a burst read
   const std::array<uint8_t, 1> addressBuffer = {startAddress};
-  const esp_err_t result = i2c_master_transmit_receive(
+  const esp_err_t result = this->i2c->transmitReceive(
       this->deviceHandle, addressBuffer.data(), addressBuffer.size(),
       outputBuffer.data(), outputLength,
       ICM42605PSensor::TRANSACTION_TIMEOUT_MS);
@@ -1262,9 +1262,9 @@ bool ICM42605PSensor::writeRegister(const uint8_t address,
                                     const uint8_t value) {
   const std::array<uint8_t, 2> data = {address, value};
 
-  const esp_err_t result =
-      i2c_master_transmit(this->deviceHandle, data.data(), data.size(),
-                          ICM42605PSensor::TRANSACTION_TIMEOUT_MS);
+  const esp_err_t result = this->i2c->transmit(
+      this->deviceHandle, data.data(), data.size(),
+      ICM42605PSensor::TRANSACTION_TIMEOUT_MS);
 
   RETURN_FALSE_ON_ESP_ERROR(result, this->logger,
                             "I2C write transaction failed");

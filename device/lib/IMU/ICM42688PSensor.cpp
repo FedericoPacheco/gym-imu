@@ -1,3 +1,5 @@
+#if !defined(UNIT_TEST) || defined(ESP_PLATFORM)
+
 #include "ICM42688PSensor.hpp"
 
 ICM42688PSensor::ICM42688PSensor(LoggerPort *logger, gpio_num_t MOSIPin,
@@ -213,3 +215,5 @@ esp_err_t ICM42688PSensor::spiRead(const uint8_t registerAddress,
   // Send a polling transaction, wait for it to complete, and return the result
   return spi_device_transmit(this->deviceHandle, &transaction);
 }
+
+#endif

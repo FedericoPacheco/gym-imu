@@ -1,5 +1,4 @@
 #pragma once
-#include "driver/i2c_master.h"
 #include <Constants.hpp>
 #include <ErrorMacros.hpp>
 #include <IMUSensorPort.hpp>
@@ -14,6 +13,7 @@
 #include <optional>
 #include <ports/ESP-IDF/ESPIDFPort.hpp>
 #include <ports/FreeRTOS/FreeRTOSPort.hpp>
+#include <ports/I2C/I2CMasterPort.hpp>
 
 /**
 Wiring:
@@ -41,7 +41,6 @@ Espressif docs:
 https://docs.espressif.com/projects/esp-idf/en/release-v5.5/esp32s3/api-reference/peripherals/i2c.html
 */
 
-// TODO: write port for driver/i2c_master
 // TODO: write unit tests where possible
 // TODO: tweak FIFO watermark for performance
 
@@ -52,6 +51,7 @@ public:
               std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
               TaskHandle_t coordinator,
               std::unique_ptr<NotificationRunner> runner,
+              std::unique_ptr<I2CMasterPort> i2c,
               gpio_num_t SCLPin = GPIO_NUM_6, gpio_num_t SDAPin = GPIO_NUM_5,
               gpio_num_t INTPin = GPIO_NUM_4, uint32_t clockSpeedHz = 400000);
 
@@ -134,13 +134,14 @@ private:
       LoggerPort *logger,
       std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
       TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
-      gpio_num_t SCLPin, gpio_num_t SDAPin, gpio_num_t INTPin,
-      uint32_t clockSpeedHz);
+      std::unique_ptr<I2CMasterPort> i2c, gpio_num_t SCLPin, gpio_num_t SDAPin,
+      gpio_num_t INTPin, uint32_t clockSpeedHz);
 
   LoggerPort *logger;
   std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe;
   TaskHandle_t coordinator;
   std::unique_ptr<NotificationRunner> runner;
+  std::unique_ptr<I2CMasterPort> i2c;
 
   gpio_num_t SCLPin, SDAPin, INTPin;
   uint32_t clockSpeedHz;
@@ -164,8 +165,8 @@ private:
   create(LoggerPort *logger,
          std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
          TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
-         gpio_num_t SCLPin, gpio_num_t SDAPin, gpio_num_t INTPin,
-         uint32_t clockSpeedHz);
+         std::unique_ptr<I2CMasterPort> i2c, gpio_num_t SCLPin,
+         gpio_num_t SDAPin, gpio_num_t INTPin, uint32_t clockSpeedHz);
   bool initializeI2CBus();
   bool addSensorToI2CBus();
   bool testConnection();

@@ -1,4 +1,7 @@
 #pragma once
+
+#if !defined(UNIT_TEST) || defined(ESP_PLATFORM)
+
 #include "driver/spi_master.h"
 #include <IMUSensorPort.hpp>
 #include <LoggerPort.hpp>
@@ -7,11 +10,11 @@
 #include <ports/ESP-IDF/ESPIDFPort.hpp>
 #include <ports/FreeRTOS/FreeRTOSPort.hpp>
 
-/** Left unfinished for now until I receive the correct sensor. After days of
-debugging I discovered I received a BMI323 instead of an ICM42688P, which has a
-different behavior and register map and lower performance. Figuring this out
-was the purpose of the temporary ICM42688PI2CProbe and BMI323I2CProbe classes,
-which will be commited for now.
+/**
+Left unfinished since I've received different sensors twice: a BMI323 (inferior,
+and different behavior/register map) and a ICM42605 with a breakout board that
+only allows I2C communication (comparable to the ICM42688P, so development
+will continue with it)
 */
 
 /**
@@ -75,3 +78,5 @@ private:
   esp_err_t spiRead(const uint8_t registerAddress, uint8_t *dataBuffer,
                     const uint8_t dataLength);
 };
+
+#endif

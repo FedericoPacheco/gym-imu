@@ -42,12 +42,14 @@ static constexpr gpio_num_t GPIO_NUM_8 = 8;
 static constexpr gpio_num_t GPIO_NUM_9 = 9;
 static constexpr gpio_num_t GPIO_NUM_10 = 10;
 static constexpr gpio_pullup_t GPIO_PULLUP_ENABLE = 1;
+static constexpr gpio_pullup_t GPIO_PULLUP_DISABLE = 0;
 static constexpr gpio_pulldown_t GPIO_PULLDOWN_DISABLE = 0;
 static constexpr gpio_pulldown_t GPIO_PULLDOWN_ENABLE = 1;
 static constexpr gpio_mode_t GPIO_MODE_DISABLE = 0;
 static constexpr gpio_mode_t GPIO_MODE_INPUT = 1;
 static constexpr gpio_int_type_t GPIO_INTR_DISABLE = 0;
 static constexpr gpio_int_type_t GPIO_INTR_POSEDGE = 1;
+static constexpr gpio_int_type_t GPIO_INTR_NEGEDGE = 2;
 #define IRAM_ATTR
 
 // NVS flash

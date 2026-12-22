@@ -94,8 +94,8 @@ std::optional<IMUSample> ICM42605PSensor::readSync() {
   and the ODR is high (BE CAREFUL!).
   */
 
-  uint32_t timestampTicks = 0;
-  if (!this->readRegistersTimestamp(timestampTicks)) {
+  uint32_t rawTimestampTicks = 0;
+  if (!this->readRegistersTimestamp(rawTimestampTicks)) {
     this->logger->error("Failed to latch timestamp for sync read.");
     return std::nullopt;
   }
@@ -126,18 +126,18 @@ std::optional<IMUSample> ICM42605PSensor::readSync() {
     this->logger->error("Invalid accel Z sample.");
     return std::nullopt;
   }
-  const auto rawGyroRoll = this->toInt16(buffer[8], buffer[9]);
-  if (rawGyroRoll == INVALID_SAMPLE_RAW_VALUE) {
+  const auto rawGyroRollRate = this->toInt16(buffer[8], buffer[9]);
+  if (rawGyroRollRate == INVALID_SAMPLE_RAW_VALUE) {
     this->logger->error("Invalid gyro roll sample.");
     return std::nullopt;
   }
-  const auto rawGyroPitch = this->toInt16(buffer[10], buffer[11]);
-  if (rawGyroPitch == INVALID_SAMPLE_RAW_VALUE) {
+  const auto rawGyroPitchRate = this->toInt16(buffer[10], buffer[11]);
+  if (rawGyroPitchRate == INVALID_SAMPLE_RAW_VALUE) {
     this->logger->error("Invalid gyro pitch sample.");
     return std::nullopt;
   }
-  const auto rawGyroYaw = this->toInt16(buffer[12], buffer[13]);
-  if (rawGyroYaw == INVALID_SAMPLE_RAW_VALUE) {
+  const auto rawGyroYawRate = this->toInt16(buffer[12], buffer[13]);
+  if (rawGyroYawRate == INVALID_SAMPLE_RAW_VALUE) {
     this->logger->error("Invalid gyro yaw sample.");
     return std::nullopt;
   }
@@ -145,11 +145,11 @@ std::optional<IMUSample> ICM42605PSensor::readSync() {
   IMUSample sample{.a{.x = this->toAccelFloat(rawAccelX),
                       .y = this->toAccelFloat(rawAccelY),
                       .z = this->toAccelFloat(rawAccelZ)},
-                   .w{.roll = this->toGyroFloat(rawGyroRoll),
-                      .pitch = this->toGyroFloat(rawGyroPitch),
-                      .yaw = this->toGyroFloat(rawGyroYaw)},
+                   .w{.roll = this->toGyroFloat(rawGyroRollRate),
+                      .pitch = this->toGyroFloat(rawGyroPitchRate),
+                      .yaw = this->toGyroFloat(rawGyroYawRate)},
                    .seq = this->getNextSeq(),
-                   .t = timestampTicks,
+                   .t = 16 * rawTimestampTicks,
                    .T = this->toRegistersTempFloat(rawTemp)};
 
   this->logger->debug("Sync read: final sample: seq=%u, t=%u us, T=%.2f C, "
@@ -504,13 +504,13 @@ bool ICM42605PSensor::configureSensor() {
   Bits:
     7,6,5: 001 (reserved, default)
     4:       1 (timestamp register reads return the value instead of 0x000)
-    3:       0 (time resolution = 1 us)
+    3:       1 (time resolution = 16 us)
     2:       0 (use absolute time, not delta from ODR)
     1:       1 (FSYNC enable,default)
     0:       1 (enable timestamp register, default)
   */
   if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::TMST_CONFIG,
-                                    0x23, 0b00110011, 0b00011111)) {
+                                    0x23, 0b00111011, 0b00011111)) {
     this->logger->error("Failed to configure TMST_CONFIG register.");
     return false;
   }
@@ -743,65 +743,79 @@ bool ICM42605PSensor::parseFIFOPacket(
   const auto isAccelPresent = (header & 0b01000000);
   const auto isGyroPresent = (header & 0b00100000);
   const auto isTimestampPresent = (header & 0b00001100) == 0b00001000;
+
+  if (isFifoEmpty) {
+    this->logger->warn("FIFO packet is empty.");
+    return false;
+  }
+
+  // Advance timestamp every time it's possible to avoid wraparound issues
+  uint32_t unwrappedTimestamp = 0;
+  if (isTimestampPresent) {
+    unwrappedTimestamp = this->unwrapFIFOTimestamp(
+        this->toUInt16(buffer[startIdx + 14], buffer[startIdx + 15]));
+  }
+
+  int16_t rawAccelX = 0, rawAccelY = 0, rawAccelZ = 0;
+  if (isAccelPresent) {
+    rawAccelX = this->toInt16(buffer[startIdx + 1], buffer[startIdx + 2]);
+    if (rawAccelX == INVALID_SAMPLE_RAW_VALUE) {
+      this->logger->error("Invalid accel X sample.");
+      return false;
+    }
+    rawAccelY = this->toInt16(buffer[startIdx + 3], buffer[startIdx + 4]);
+    if (rawAccelY == INVALID_SAMPLE_RAW_VALUE) {
+      this->logger->error("Invalid accel Y sample.");
+      return false;
+    }
+    rawAccelZ = this->toInt16(buffer[startIdx + 5], buffer[startIdx + 6]);
+    if (rawAccelZ == INVALID_SAMPLE_RAW_VALUE) {
+      this->logger->error("Invalid accel Z sample.");
+      return false;
+    }
+  }
+
+  int16_t rawGyroRollRate = 0, rawGyroPitchRate = 0, rawGyroYawRate = 0;
+  if (isGyroPresent) {
+    rawGyroRollRate = this->toInt16(buffer[startIdx + 7], buffer[startIdx + 8]);
+    if (rawGyroRollRate == INVALID_SAMPLE_RAW_VALUE) {
+      this->logger->error("Invalid gyro roll sample.");
+      return false;
+    }
+    rawGyroPitchRate =
+        this->toInt16(buffer[startIdx + 9], buffer[startIdx + 10]);
+    if (rawGyroPitchRate == INVALID_SAMPLE_RAW_VALUE) {
+      this->logger->error("Invalid gyro pitch sample.");
+      return false;
+    }
+    rawGyroYawRate =
+        this->toInt16(buffer[startIdx + 11], buffer[startIdx + 12]);
+    if (rawGyroYawRate == INVALID_SAMPLE_RAW_VALUE) {
+      this->logger->error("Invalid gyro yaw sample.");
+      return false;
+    }
+  }
+
+  const int16_t rawTemp = static_cast<int8_t>(buffer[startIdx + 13]);
+
   const auto isValid =
       !isFifoEmpty && isAccelPresent && isGyroPresent && isTimestampPresent;
   if (!isValid) {
     this->logger->warn(
-        "FIFO packet is incomplete or invalid. Header: %s (0x%02X)",
+        "FIFO packet is empty or incomplete. Header: %s (0x%02X)",
         std::bitset<8>(header).to_string().c_str(), header);
-    // return false;
   }
 
-  // Similar to readSync() implementation
-  const auto rawAccelX =
-      this->toInt16(buffer[startIdx + 1], buffer[startIdx + 2]);
-  if (rawAccelX == INVALID_SAMPLE_RAW_VALUE) {
-    this->logger->error("Invalid accel X sample.");
-    return false;
-  }
-  const auto rawAccelY =
-      this->toInt16(buffer[startIdx + 3], buffer[startIdx + 4]);
-  if (rawAccelY == INVALID_SAMPLE_RAW_VALUE) {
-    this->logger->error("Invalid accel Y sample.");
-    return false;
-  }
-  const auto rawAccelZ =
-      this->toInt16(buffer[startIdx + 5], buffer[startIdx + 6]);
-  if (rawAccelZ == INVALID_SAMPLE_RAW_VALUE) {
-    this->logger->error("Invalid accel Z sample.");
-    return false;
-  }
-  const auto rawGyroRoll =
-      this->toInt16(buffer[startIdx + 7], buffer[startIdx + 8]);
-  if (rawGyroRoll == INVALID_SAMPLE_RAW_VALUE) {
-    this->logger->error("Invalid gyro roll sample.");
-    return false;
-  }
-  const auto rawGyroPitch =
-      this->toInt16(buffer[startIdx + 9], buffer[startIdx + 10]);
-  if (rawGyroPitch == INVALID_SAMPLE_RAW_VALUE) {
-    this->logger->error("Invalid gyro pitch sample.");
-    return false;
-  }
-  const auto rawGyroYaw =
-      this->toInt16(buffer[startIdx + 11], buffer[startIdx + 12]);
-  if (rawGyroYaw == INVALID_SAMPLE_RAW_VALUE) {
-    this->logger->error("Invalid gyro yaw sample.");
-    return false;
-  }
-  const auto rawTemp = static_cast<int8_t>(buffer[startIdx + 13]);
-  const auto rawTimestamp =
-      this->toUInt16(buffer[startIdx + 14], buffer[startIdx + 15]);
-
-  // Warning! Don't use the values if the sample is invalid
+  // Warning! Don't use the values if the sample is invalid, but print them
+  // nonetheless for debugging purposes
   sample.a.x = this->toAccelFloat(rawAccelX);
   sample.a.y = this->toAccelFloat(rawAccelY);
   sample.a.z = this->toAccelFloat(rawAccelZ);
-  sample.w.roll = this->toGyroFloat(rawGyroRoll);
-  sample.w.pitch = this->toGyroFloat(rawGyroPitch);
-  sample.w.yaw = this->toGyroFloat(rawGyroYaw);
+  sample.w.roll = this->toGyroFloat(rawGyroRollRate);
+  sample.w.pitch = this->toGyroFloat(rawGyroPitchRate);
+  sample.w.yaw = this->toGyroFloat(rawGyroYawRate);
   sample.seq = this->getNextSeq();
-  sample.t = this->unwrapFIFOTimestamp(rawTimestamp);
+  sample.t = unwrappedTimestamp;
   sample.T = this->toFIFOTempFloat(rawTemp);
 
   this->logger->debug("Read task: final sample: seq=%u, t=%u us, T=%.2f C, "
@@ -813,14 +827,16 @@ bool ICM42605PSensor::parseFIFOPacket(
 }
 
 /*
+The first sample of a session is considered to be at t = 0. The difference
+between monotonic timestamp values gives the elapsed time, which can be added to
+the running timestamp to obtain the absolute time of each sample.
 FIFO timestamps have lower resolution than reading directly from registers: 2
-bytes = 16 bits. Using a time resolution of 1 us, this shortens the wrap period
-significantly to just 2^16 us = ~65.5 ms. The first sample of a session is
-considered to be at t = 0. The difference between consecutive raw values gives
-the elapsed time, which can be added to the running timestamp to obtain the
-absolute time of each sample. For an ODR = 100Hz, packets are sampled every ~10
-ms, giving a margin of about 6 lost/unread packets before time computation
-becomes incorrect.
+bytes = 16 bits. Using a time resolution of 1 us gives a very short wrap
+period of just 2^16 us = ~65.5 ms. For an ODR = 100Hz, packets are sampled every
+~10 ms, giving a margin of about 6 lost/unread packets before time computation
+becomes incorrect. For this reason, a resolution of 16 us is used, so that the
+wrap period is increased to ~1.05 s. This gives more room for error while being
+negligible for human movements and small compared to sampling frequency.
 */
 uint32_t ICM42605PSensor::unwrapFIFOTimestamp(const uint16_t rawTimestamp) {
   if (!this->hasFIFOTimestamp) {
@@ -828,7 +844,7 @@ uint32_t ICM42605PSensor::unwrapFIFOTimestamp(const uint16_t rawTimestamp) {
     this->hasFIFOTimestamp = true;
   } else {
     this->fifoTimestampUs +=
-        static_cast<uint16_t>(rawTimestamp - this->lastFIFOTimestampRaw);
+        16 * static_cast<uint16_t>(rawTimestamp - this->lastFIFOTimestampRaw);
   }
   this->lastFIFOTimestampRaw = rawTimestamp;
   return this->fifoTimestampUs;
@@ -865,7 +881,7 @@ bool ICM42605PSensor::readRegistersTimestamp(uint32_t &timestampTicks) {
     return false;
   }
 
-  // Wraps every 2^20 = 1048576 us = ~1.05 s.
+  // Wraps every 2^20 * 16us = 16777216 us = ~16.78 s.
   // Not directly comparable with FIFO timestamps
   timestampTicks = (static_cast<uint32_t>(timestampBuffer[2] & 0x0F) << 16) |
                    (static_cast<uint32_t>(timestampBuffer[1]) << 8) |

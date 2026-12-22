@@ -176,6 +176,57 @@ TEST(ICM42605PSensor_onReadTaskNotification,
 }
 
 TEST(ICM42605PSensor_onReadTaskNotification,
+     ConvertsFIFOTimestampsToMicrosecondsAcrossTimestampWraparound) {
+  auto deps = buildDefaultDependencies();
+  auto *runner =
+      static_cast<DeterministicNotificationRunner *>(deps.runner.get());
+  auto *outputPipe = deps.outputPipe.get();
+  auto *i2c = deps.i2c.get();
+  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ASSERT_NE(instance, nullptr);
+
+  constexpr size_t fifoPacketSize = 16;
+  constexpr std::array<uint16_t, 3> fifoTimestamps = {0xFFFA, 0x0004, 0x000A};
+  std::array<uint8_t, fifoPacketSize * fifoTimestamps.size()> fifoData{};
+  for (size_t i = 0; i < fifoTimestamps.size(); ++i) {
+    const size_t packetOffset = i * fifoPacketSize;
+    fifoData[packetOffset] = 0b01101000;
+    fifoData[packetOffset + 14] =
+        static_cast<uint8_t>(fifoTimestamps[i] >> 8);
+    fifoData[packetOffset + 15] =
+        static_cast<uint8_t>(fifoTimestamps[i] & 0xFF);
+  }
+
+  std::array<uint8_t, 2> fifoCount = {0x00, 0x03};
+  EXPECT_CALL(*i2c, transmitReceive(_, _, _, _, _, _)).Times(AnyNumber());
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_COUNTH)), 1, _, 2, _))
+      .WillOnce(DoAll(SetArrayArgument<3>(fifoCount.begin(), fifoCount.end()),
+                      Return(ESP_OK)));
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_DATA)), 1, _,
+                                    fifoData.size(), _))
+      .WillOnce(DoAll(SetArrayArgument<3>(fifoData.begin(), fifoData.end()),
+                      Return(ESP_OK)));
+
+  std::vector<IMUSample> pushed;
+  EXPECT_CALL(*outputPipe, push(_))
+      .Times(fifoTimestamps.size())
+      .WillRepeatedly(Invoke([&pushed](const IMUSample &sample) {
+        pushed.push_back(sample);
+        return true;
+      }));
+
+  instance->beginAsync();
+  runner->notify();
+  runner->runOneStep();
+  instance->requestStopAsync();
+
+  ASSERT_EQ(pushed.size(), fifoTimestamps.size());
+  EXPECT_EQ(pushed[0].t, 0);
+  EXPECT_EQ(pushed[1].t, 160);
+  EXPECT_EQ(pushed[2].t, 256);
+}
+
+TEST(ICM42605PSensor_onReadTaskNotification,
      DoesNotPushSampleWhenFIFOCountReadFails) {
   auto deps = buildDefaultDependencies();
   auto *runner =

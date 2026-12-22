@@ -21,6 +21,7 @@ constexpr uint8_t FIFO_COUNTL = 0x2f;
 constexpr uint8_t FIFO_DATA = 0x30;
 
 using ::testing::_;
+using ::testing::AnyNumber;
 using ::testing::DoAll;
 using ::testing::Eq;
 using ::testing::Invoke;
@@ -172,6 +173,170 @@ TEST(ICM42605PSensor_onReadTaskNotification,
   EXPECT_NEAR(pushed[0].w.yaw, 0.9765625, A_TEST_TOLERANCE);
   EXPECT_NEAR(pushed[0].T, 25.0f, T_TEST_TOLERANCE);
   EXPECT_EQ(pushed[0].t, 0);
+}
+
+TEST(ICM42605PSensor_onReadTaskNotification,
+     DoesNotPushSampleWhenFIFOCountReadFails) {
+  auto deps = buildDefaultDependencies();
+  auto *runner =
+      static_cast<DeterministicNotificationRunner *>(deps.runner.get());
+  auto *outputPipe = deps.outputPipe.get();
+  auto *i2c = deps.i2c.get();
+  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ASSERT_NE(instance, nullptr);
+
+  EXPECT_CALL(*i2c, transmitReceive(_, _, _, _, _, _)).Times(AnyNumber());
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_COUNTH)), 1, _, 2, _))
+      .WillOnce(Return(ESP_FAIL));
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_DATA)), 1, _, 16, _))
+      .Times(0);
+  EXPECT_CALL(*outputPipe, push(_)).Times(0);
+
+  instance->beginAsync();
+  runner->notify();
+  runner->runOneStep();
+  instance->requestStopAsync();
+}
+
+TEST(ICM42605PSensor_onReadTaskNotification,
+     DoesNotPushSampleWhenFIFODataReadFails) {
+  auto deps = buildDefaultDependencies();
+  auto *runner =
+      static_cast<DeterministicNotificationRunner *>(deps.runner.get());
+  auto *outputPipe = deps.outputPipe.get();
+  auto *i2c = deps.i2c.get();
+  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ASSERT_NE(instance, nullptr);
+
+  std::array<uint8_t, 2> fifoCount = {0x00, 0x01};
+  EXPECT_CALL(*i2c, transmitReceive(_, _, _, _, _, _)).Times(AnyNumber());
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_COUNTH)), 1, _, 2, _))
+      .WillOnce(DoAll(SetArrayArgument<3>(fifoCount.begin(), fifoCount.end()),
+                      Return(ESP_OK)));
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_DATA)), 1, _, 16, _))
+      .WillOnce(Return(ESP_FAIL));
+  EXPECT_CALL(*outputPipe, push(_)).Times(0);
+
+  instance->beginAsync();
+  runner->notify();
+  runner->runOneStep();
+  instance->requestStopAsync();
+}
+
+TEST(ICM42605PSensor_onReadTaskNotification,
+     DoesNotPushSampleWhenFIFOEmptyBitIsSet) {
+  auto deps = buildDefaultDependencies();
+  auto *runner =
+      static_cast<DeterministicNotificationRunner *>(deps.runner.get());
+  auto *outputPipe = deps.outputPipe.get();
+  auto *i2c = deps.i2c.get();
+  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ASSERT_NE(instance, nullptr);
+
+  std::array<uint8_t, 2> fifoCount = {0x00, 0x01};
+  EXPECT_CALL(*i2c, transmitReceive(_, _, _, _, _, _)).Times(AnyNumber());
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_COUNTH)), 1, _, 2, _))
+      .WillOnce(DoAll(SetArrayArgument<3>(fifoCount.begin(), fifoCount.end()),
+                      Return(ESP_OK)));
+  std::array<uint8_t, 16> packet = {0b11101000, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                    0x00,       0x00, 0x00, 0x00, 0x00, 0x00,
+                                    0x00,       0x00, 0x00, 0x00};
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_DATA)), 1, _, 16, _))
+      .WillOnce(DoAll(SetArrayArgument<3>(packet.begin(), packet.end()),
+                      Return(ESP_OK)));
+  EXPECT_CALL(*outputPipe, push(_)).Times(0);
+
+  instance->beginAsync();
+  runner->notify();
+  runner->runOneStep();
+  instance->requestStopAsync();
+}
+
+TEST(ICM42605PSensor_onReadTaskNotification,
+     DoesNotPushSampleWhenAccelBitIsClear) {
+  auto deps = buildDefaultDependencies();
+  auto *runner =
+      static_cast<DeterministicNotificationRunner *>(deps.runner.get());
+  auto *outputPipe = deps.outputPipe.get();
+  auto *i2c = deps.i2c.get();
+  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ASSERT_NE(instance, nullptr);
+
+  std::array<uint8_t, 2> fifoCount = {0x00, 0x01};
+  EXPECT_CALL(*i2c, transmitReceive(_, _, _, _, _, _)).Times(AnyNumber());
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_COUNTH)), 1, _, 2, _))
+      .WillOnce(DoAll(SetArrayArgument<3>(fifoCount.begin(), fifoCount.end()),
+                      Return(ESP_OK)));
+  std::array<uint8_t, 16> packet = {0b00101000, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                    0x00,       0x00, 0x00, 0x00, 0x00, 0x00,
+                                    0x00,       0x00, 0x00, 0x00};
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_DATA)), 1, _, 16, _))
+      .WillOnce(DoAll(SetArrayArgument<3>(packet.begin(), packet.end()),
+                      Return(ESP_OK)));
+  EXPECT_CALL(*outputPipe, push(_)).Times(0);
+
+  instance->beginAsync();
+  runner->notify();
+  runner->runOneStep();
+  instance->requestStopAsync();
+}
+
+TEST(ICM42605PSensor_onReadTaskNotification,
+     DoesNotPushSampleWhenGyroBitIsClear) {
+  auto deps = buildDefaultDependencies();
+  auto *runner =
+      static_cast<DeterministicNotificationRunner *>(deps.runner.get());
+  auto *outputPipe = deps.outputPipe.get();
+  auto *i2c = deps.i2c.get();
+  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ASSERT_NE(instance, nullptr);
+
+  std::array<uint8_t, 2> fifoCount = {0x00, 0x01};
+  EXPECT_CALL(*i2c, transmitReceive(_, _, _, _, _, _)).Times(AnyNumber());
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_COUNTH)), 1, _, 2, _))
+      .WillOnce(DoAll(SetArrayArgument<3>(fifoCount.begin(), fifoCount.end()),
+                      Return(ESP_OK)));
+  std::array<uint8_t, 16> packet = {0b01001000, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                    0x00,       0x00, 0x00, 0x00, 0x00, 0x00,
+                                    0x00,       0x00, 0x00, 0x00};
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_DATA)), 1, _, 16, _))
+      .WillOnce(DoAll(SetArrayArgument<3>(packet.begin(), packet.end()),
+                      Return(ESP_OK)));
+  EXPECT_CALL(*outputPipe, push(_)).Times(0);
+
+  instance->beginAsync();
+  runner->notify();
+  runner->runOneStep();
+  instance->requestStopAsync();
+}
+
+TEST(ICM42605PSensor_onReadTaskNotification,
+     DoesNotPushSampleWhenTimestampBitIsClear) {
+  auto deps = buildDefaultDependencies();
+  auto *runner =
+      static_cast<DeterministicNotificationRunner *>(deps.runner.get());
+  auto *outputPipe = deps.outputPipe.get();
+  auto *i2c = deps.i2c.get();
+  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ASSERT_NE(instance, nullptr);
+
+  std::array<uint8_t, 2> fifoCount = {0x00, 0x01};
+  EXPECT_CALL(*i2c, transmitReceive(_, _, _, _, _, _)).Times(AnyNumber());
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_COUNTH)), 1, _, 2, _))
+      .WillOnce(DoAll(SetArrayArgument<3>(fifoCount.begin(), fifoCount.end()),
+                      Return(ESP_OK)));
+  std::array<uint8_t, 16> packet = {0b01100000, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                    0x00,       0x00, 0x00, 0x00, 0x00, 0x00,
+                                    0x00,       0x00, 0x00, 0x00};
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_DATA)), 1, _, 16, _))
+      .WillOnce(DoAll(SetArrayArgument<3>(packet.begin(), packet.end()),
+                      Return(ESP_OK)));
+  EXPECT_CALL(*outputPipe, push(_)).Times(0);
+
+  instance->beginAsync();
+  runner->notify();
+  runner->runOneStep();
+  instance->requestStopAsync();
 }
 
 } // namespace

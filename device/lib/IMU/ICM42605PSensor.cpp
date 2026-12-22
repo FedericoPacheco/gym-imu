@@ -274,9 +274,9 @@ bool ICM42605PSensor::addSensorToI2CBus() {
   deviceConfig.device_address = ICM42605PSensor::DEVICE_ADDRESS;
   deviceConfig.scl_speed_hz = this->clockSpeedHz;
 
-  RETURN_FALSE_ON_ESP_ERROR(this->i2c->addDevice(this->busHandle, deviceConfig,
-                                                 &this->deviceHandle),
-                            this->logger, "Failed to add sensor to I2C bus");
+  RETURN_FALSE_ON_ESP_ERROR(
+      this->i2c->addDevice(this->busHandle, deviceConfig, &this->deviceHandle),
+      this->logger, "Failed to add sensor to I2C bus");
 
   this->logger->debug("Sensor added to I2C bus successfully.");
 
@@ -701,8 +701,8 @@ bool ICM42605PSensor::batchReadFIFO(int32_t sampleCount) {
     return false;
   }
 
+  IMUSample sample{};
   for (int i = 0; i < fifoReadSampleSize; i++) {
-    IMUSample sample;
     if (!this->parseFIFOPacket(fifoDataBuffer,
                                i * ICM42605PSensor::FIFO_PACKET_SIZE_BYTES,
                                sample)) {
@@ -743,10 +743,13 @@ bool ICM42605PSensor::parseFIFOPacket(
   const auto isAccelPresent = (header & 0b01000000);
   const auto isGyroPresent = (header & 0b00100000);
   const auto isTimestampPresent = (header & 0b00001100) == 0b00001000;
-  if (isFifoEmpty || !isAccelPresent || !isGyroPresent || !isTimestampPresent) {
-    this->logger->warn("FIFO packet is incomplete or invalid. Header: 0x%02X.",
-                       header);
-    return false;
+  const auto isValid =
+      !isFifoEmpty && isAccelPresent && isGyroPresent && isTimestampPresent;
+  if (!isValid) {
+    this->logger->warn(
+        "FIFO packet is incomplete or invalid. Header: %s (0x%02X)",
+        std::bitset<8>(header).to_string().c_str(), header);
+    // return false;
   }
 
   // Similar to readSync() implementation
@@ -790,6 +793,7 @@ bool ICM42605PSensor::parseFIFOPacket(
   const auto rawTimestamp =
       this->toUInt16(buffer[startIdx + 14], buffer[startIdx + 15]);
 
+  // Warning! Don't use the values if the sample is invalid
   sample.a.x = this->toAccelFloat(rawAccelX);
   sample.a.y = this->toAccelFloat(rawAccelY);
   sample.a.z = this->toAccelFloat(rawAccelZ);
@@ -805,7 +809,7 @@ bool ICM42605PSensor::parseFIFOPacket(
                       sample.seq, sample.t, sample.T, sample.a.x, sample.a.y,
                       sample.a.z, sample.w.roll, sample.w.pitch, sample.w.yaw);
 
-  return true;
+  return isValid;
 }
 
 /*
@@ -1262,9 +1266,9 @@ bool ICM42605PSensor::writeRegister(const uint8_t address,
                                     const uint8_t value) {
   const std::array<uint8_t, 2> data = {address, value};
 
-  const esp_err_t result = this->i2c->transmit(
-      this->deviceHandle, data.data(), data.size(),
-      ICM42605PSensor::TRANSACTION_TIMEOUT_MS);
+  const esp_err_t result =
+      this->i2c->transmit(this->deviceHandle, data.data(), data.size(),
+                          ICM42605PSensor::TRANSACTION_TIMEOUT_MS);
 
   RETURN_FALSE_ON_ESP_ERROR(result, this->logger,
                             "I2C write transaction failed");

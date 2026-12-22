@@ -1,14 +1,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-extern "C" {
-#include <fff.h>
-}
-DEFINE_FFF_GLOBALS;
-
-#include "doubles/ESPIDFDouble.cpp"
 #include "doubles/ESPIDFDouble.hpp"
-#include "doubles/FreeRTOSDouble.cpp"
 #include "doubles/FreeRTOSDouble.hpp"
 #include "doubles/I2CDouble.hpp"
 #include "doubles/LoggerDouble.hpp"
@@ -17,9 +10,9 @@ DEFINE_FFF_GLOBALS;
 #include <DeterministicNotificationRunner.hpp>
 #include <MPU6050Sensor.hpp>
 
-LoggerDouble logger;
-
 namespace {
+
+LoggerDouble logger;
 
 using ::testing::_;
 using ::testing::DoAll;

@@ -1,0 +1,177 @@
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include "doubles/ESPIDFDouble.hpp"
+#include "doubles/FreeRTOSDouble.hpp"
+#include "doubles/I2CMasterDouble.hpp"
+#include "doubles/LoggerDouble.hpp"
+#include "doubles/PipesDoubles.hpp"
+#include <Constants.hpp>
+#include <DeterministicNotificationRunner.hpp>
+#include <ICM42605PSensor.hpp>
+#include <array>
+
+namespace {
+
+LoggerDouble logger;
+
+// Register addresses are private in ICM42605PSensor
+constexpr uint8_t FIFO_COUNTH = 0x2e;
+constexpr uint8_t FIFO_COUNTL = 0x2f;
+constexpr uint8_t FIFO_DATA = 0x30;
+
+using ::testing::_;
+using ::testing::DoAll;
+using ::testing::Eq;
+using ::testing::Invoke;
+using ::testing::NiceMock;
+using ::testing::Pointee;
+using ::testing::Return;
+using ::testing::SetArrayArgument;
+using ::testing::WithArg;
+
+// ----------------------------------------------------------------------------------------------------
+// Helpers for setting up tests
+struct ICM42605PSensorDependencies {
+  std::shared_ptr<NiceMock<PipeDouble>> outputPipe;
+  std::unique_ptr<NiceMock<I2CMasterDouble>> i2c;
+  std::unique_ptr<NotificationRunner> runner;
+  TaskHandle_t coordinator;
+};
+ICM42605PSensorDependencies buildDefaultDependencies() {
+  ICM42605PSensor::resetInstanceForTests();
+
+  // Initialization
+  resetFreeRTOSPortFakes();
+  rtosCreateMutexStatic_fake.return_val =
+      reinterpret_cast<SemaphoreHandle_t>(0x1);
+  rtosSemaphoreTake_fake.return_val = pdTRUE;
+  rtosSemaphoreGive_fake.return_val = pdTRUE;
+
+  resetESPIDFPortFakes();
+  gpioSetConfig_fake.return_val = ESP_OK;
+  gpioAddISRHandler_fake.return_val = ESP_OK;
+
+  ICM42605PSensorDependencies deps;
+  deps.outputPipe = std::make_shared<NiceMock<PipeDouble>>();
+  deps.i2c = std::make_unique<NiceMock<I2CMasterDouble>>();
+  deps.runner = std::make_unique<DeterministicNotificationRunner>();
+
+  ON_CALL(*deps.outputPipe, pop(_)).WillByDefault(Return(std::nullopt));
+  ON_CALL(*deps.outputPipe, push(_)).WillByDefault(Return(true));
+
+  ON_CALL(*deps.i2c, newMasterBus(_, _)).WillByDefault(Return(ESP_OK));
+  ON_CALL(*deps.i2c, addDevice(_, _, _)).WillByDefault(Return(ESP_OK));
+  ON_CALL(*deps.i2c, removeDevice(_)).WillByDefault(Return(ESP_OK));
+  ON_CALL(*deps.i2c, deleteMasterBus(_)).WillByDefault(Return(ESP_OK));
+
+  /*
+  Simulate createSensor() register reads and writes.
+  On transmitReceive(), advance the address with respect to the initial one
+  and copy the register values to the output buffer.
+  On transmit(), update the register values on fake register array.
+  */
+  auto registers = std::make_shared<std::array<uint8_t, 256>>();
+  const auto resetRegisters = [registers]() {
+    registers->fill(0);
+    (*registers)[0x75] = 0x42;
+    (*registers)[0x4f] = 0x06;
+    (*registers)[0x50] = 0x06;
+    (*registers)[0x4c] = 0x30;
+    (*registers)[0x65] = 0x10;
+    (*registers)[0x64] = 0x10;
+    (*registers)[0x54] = 0x23;
+  };
+  resetRegisters();
+  ON_CALL(*deps.i2c, transmitReceive(_, _, _, _, _, _))
+      .WillByDefault(
+          Invoke([registers](i2c_master_dev_handle_t,
+                             const uint8_t *writeBuffer, size_t writeSize,
+                             uint8_t *readBuffer, size_t readSize, int) {
+            if (!writeBuffer || writeSize != 1 || !readBuffer)
+              return ESP_FAIL;
+
+            for (size_t i = 0; i < readSize; ++i) {
+              const auto address = static_cast<uint8_t>(writeBuffer[0] + i);
+              readBuffer[i] = (*registers)[address];
+            }
+            return ESP_OK;
+          }));
+  ON_CALL(*deps.i2c, transmit(_, _, _, _))
+      .WillByDefault(
+          Invoke([registers, resetRegisters](i2c_master_dev_handle_t,
+                                             const uint8_t *writeBuffer,
+                                             size_t writeSize, int) {
+            if (!writeBuffer || writeSize != 2)
+              return ESP_FAIL;
+
+            if (writeBuffer[0] == 0x11 && writeBuffer[1] == 0x01)
+              resetRegisters();
+            else
+              (*registers)[writeBuffer[0]] = writeBuffer[1];
+            return ESP_OK;
+          }));
+
+  return deps;
+}
+
+ICM42605PSensor *getInstanceWith(ICM42605PSensorDependencies &&deps) {
+  return ICM42605PSensor::getInstance(&logger, deps.outputPipe,
+                                      &deps.coordinator, std::move(deps.runner),
+                                      std::move(deps.i2c));
+}
+
+// ----------------------------------------------------------------------------------------------------
+// Sensor sampling tests
+
+TEST(ICM42605PSensor_onReadTaskNotification,
+     ParsePacketOnReadingStateCorrectlyAndPushesToOutputPipe) {
+  auto deps = buildDefaultDependencies();
+  auto *runner =
+      static_cast<DeterministicNotificationRunner *>(deps.runner.get());
+  auto *outputPipe = deps.outputPipe.get();
+  auto *i2c = deps.i2c.get();
+  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ASSERT_NE(instance, nullptr);
+
+  std::array<uint8_t, 2> fifoCount = {0x00, 0x01};
+  EXPECT_CALL(*i2c, transmitReceive(_, _, _, _, _, _))
+      .Times(::testing::AnyNumber());
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_COUNTH)), 1, _, 2, _))
+      .WillOnce(DoAll(SetArrayArgument<3>(fifoCount.begin(), fifoCount.end()),
+                      Return(ESP_OK)));
+
+  std::array<uint8_t, 16> packet = {0x68, 0x00, 0x00, 0x00, 0x00, 0x40,
+                                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                    0x80, 0x00, 0x00, 0x01};
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_DATA)), 1, _, 16, _))
+      .WillOnce(DoAll(SetArrayArgument<3>(packet.begin(), packet.end()),
+                      Return(ESP_OK)));
+
+  std::vector<IMUSample> pushed;
+  EXPECT_CALL(*outputPipe, push(_))
+      .Times(1)
+      .WillRepeatedly(Invoke([&pushed](const IMUSample &sample) {
+        pushed.push_back(sample);
+        return true;
+      }));
+
+  instance->beginAsync();
+  runner->notify();
+  runner->runOneStep();
+  instance->requestStopAsync();
+
+  ASSERT_EQ(pushed.size(), 1);
+  // Board on flat-surface with a very slight right-hand rotation at warm
+  // ambient temperature
+  EXPECT_NEAR(pushed[0].a.x, 0.0f, A_TEST_TOLERANCE);
+  EXPECT_NEAR(pushed[0].a.y, 0.0f, A_TEST_TOLERANCE);
+  EXPECT_NEAR(pushed[0].a.z, g, A_TEST_TOLERANCE);
+  EXPECT_NEAR(pushed[0].w.roll, 0.0f, A_TEST_TOLERANCE);
+  EXPECT_NEAR(pushed[0].w.pitch, 0.0f, A_TEST_TOLERANCE);
+  EXPECT_NEAR(pushed[0].w.yaw, 0.9765625, A_TEST_TOLERANCE);
+  EXPECT_NEAR(pushed[0].T, 25.0f, T_TEST_TOLERANCE);
+  EXPECT_EQ(pushed[0].t, 0);
+}
+
+} // namespace

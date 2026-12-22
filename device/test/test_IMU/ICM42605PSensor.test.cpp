@@ -227,6 +227,26 @@ TEST(ICM42605PSensor_onReadTaskNotification,
 }
 
 TEST(ICM42605PSensor_onReadTaskNotification,
+     DoesNotPushSamplesBeforeAsyncReadingBegins) {
+  auto deps = buildDefaultDependencies();
+  auto *runner =
+      static_cast<DeterministicNotificationRunner *>(deps.runner.get());
+  auto *outputPipe = deps.outputPipe.get();
+  auto *i2c = deps.i2c.get();
+  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ASSERT_NE(instance, nullptr);
+
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_COUNTH)), 1, _, 2, _))
+      .Times(0);
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_DATA)), 1, _, _, _))
+      .Times(0);
+  EXPECT_CALL(*outputPipe, push(_)).Times(0);
+
+  runner->notify();
+  runner->runOneStep();
+}
+
+TEST(ICM42605PSensor_onReadTaskNotification,
      DoesNotPushSampleWhenFIFOCountReadFails) {
   auto deps = buildDefaultDependencies();
   auto *runner =

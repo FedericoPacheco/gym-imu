@@ -380,4 +380,55 @@ TEST(ICM42605PSensor_onReadTaskNotification,
   instance->requestStopAsync();
 }
 
+TEST(ICM42605PSensor_onReadTaskNotification,
+     DrainsMultipleFIFOBatchesAndNotifiesCoordinatorWhenStopping) {
+  auto deps = buildDefaultDependencies();
+  auto *runner =
+      static_cast<DeterministicNotificationRunner *>(deps.runner.get());
+  auto *outputPipe = deps.outputPipe.get();
+  auto *i2c = deps.i2c.get();
+  TaskHandle_t coordinator = &deps.coordinator;
+  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ASSERT_NE(instance, nullptr);
+
+  std::array<uint8_t, 2> fifoCount33 = {0x00, 0x21};
+  std::array<uint8_t, 2> fifoCount1 = {0x00, 0x01};
+  std::array<uint8_t, 2> fifoCount0 = {0x00, 0x00};
+  std::array<uint8_t, IMU_READ_TASK_MAX_BATCH * 16> firstBatch{};
+  for (size_t i = 0; i < IMU_READ_TASK_MAX_BATCH; ++i)
+    firstBatch[i * 16] = 0b01101000;
+  std::array<uint8_t, 16> secondBatch = {0b01101000};
+
+  EXPECT_CALL(*i2c, transmitReceive(_, _, _, _, _, _)).Times(AnyNumber());
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_COUNTH)), 1, _, 2, _))
+      .WillOnce(DoAll(SetArrayArgument<3>(fifoCount33.begin(),
+                                         fifoCount33.end()),
+                      Return(ESP_OK)))
+      .WillOnce(DoAll(SetArrayArgument<3>(fifoCount1.begin(), fifoCount1.end()),
+                      Return(ESP_OK)))
+      .WillOnce(DoAll(SetArrayArgument<3>(fifoCount0.begin(), fifoCount0.end()),
+                      Return(ESP_OK)));
+  EXPECT_CALL(*i2c,
+              transmitReceive(_, Pointee(Eq(FIFO_DATA)), 1, _,
+                              IMU_READ_TASK_MAX_BATCH * 16, _))
+      .WillOnce(DoAll(SetArrayArgument<3>(firstBatch.begin(), firstBatch.end()),
+                      Return(ESP_OK)));
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_DATA)), 1, _, 16, _))
+      .WillOnce(DoAll(SetArrayArgument<3>(secondBatch.begin(),
+                                         secondBatch.end()),
+                      Return(ESP_OK)));
+  EXPECT_CALL(*outputPipe, push(_))
+      .Times(IMU_READ_TASK_MAX_BATCH + 1)
+      .WillRepeatedly(Return(true));
+
+  instance->beginAsync();
+  instance->requestStopAsync();
+  runner->runOneStep();
+
+  EXPECT_EQ(rtosTaskNotify_fake.call_count, 1u);
+  EXPECT_EQ(rtosTaskNotify_fake.arg0_val, coordinator);
+  EXPECT_EQ(rtosTaskNotify_fake.arg1_val, IMUSensorPort::STOPPED_MASK);
+  EXPECT_EQ(rtosTaskNotify_fake.arg2_val, eSetBits);
+}
+
 } // namespace

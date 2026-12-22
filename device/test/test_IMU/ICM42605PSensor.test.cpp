@@ -339,4 +339,45 @@ TEST(ICM42605PSensor_onReadTaskNotification,
   instance->requestStopAsync();
 }
 
+TEST(ICM42605PSensor_onReadTaskNotification,
+     DoesNotPushSamplesWhenAnyRawSensorValueIsInvalid) {
+  auto deps = buildDefaultDependencies();
+  auto *runner =
+      static_cast<DeterministicNotificationRunner *>(deps.runner.get());
+  auto *outputPipe = deps.outputPipe.get();
+  auto *i2c = deps.i2c.get();
+  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ASSERT_NE(instance, nullptr);
+
+  constexpr size_t fifoPacketSize = 16;
+  constexpr size_t invalidSampleCount =
+      6; // Timestamp and temperature are ommited
+  constexpr std::array<size_t, invalidSampleCount> invalidValueOffsets = {
+      1, 3, 5, 7, 9, 11};
+  std::array<uint8_t, fifoPacketSize * invalidSampleCount> fifoData{};
+  for (size_t i = 0; i < invalidSampleCount; ++i) {
+    const size_t packetOffset = i * fifoPacketSize;
+    fifoData[packetOffset] = 0b01101000; // Non-empty sample header
+    // Invalid sample = -32768 = 0x8000 = 0b10000000 0b00000000
+    fifoData[packetOffset + invalidValueOffsets[i]] = 0b10000000;
+    fifoData[packetOffset + invalidValueOffsets[i] + 1] = 0b00000000;
+  }
+
+  std::array<uint8_t, 2> fifoCount = {0x00, 0x06};
+  EXPECT_CALL(*i2c, transmitReceive(_, _, _, _, _, _)).Times(AnyNumber());
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_COUNTH)), 1, _, 2, _))
+      .WillOnce(DoAll(SetArrayArgument<3>(fifoCount.begin(), fifoCount.end()),
+                      Return(ESP_OK)));
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_DATA)), 1, _,
+                                    fifoPacketSize * invalidSampleCount, _))
+      .WillOnce(DoAll(SetArrayArgument<3>(fifoData.begin(), fifoData.end()),
+                      Return(ESP_OK)));
+  EXPECT_CALL(*outputPipe, push(_)).Times(0);
+
+  instance->beginAsync();
+  runner->notify();
+  runner->runOneStep();
+  instance->requestStopAsync();
+}
+
 } // namespace

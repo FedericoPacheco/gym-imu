@@ -191,6 +191,7 @@ void ICM42605PSensor::requestStopAsync() {
     }
     if (gpioIntrDisable(this->INTPin) != ESP_OK) {
       this->logger->error("Failed to disable GPIO interrupt.");
+      return;
     }
     this->setState(IMUSensorPort::State::STOPPING);
     this->runner->notify();
@@ -394,8 +395,15 @@ bool ICM42605PSensor::configureSensor() {
     4:          0 (reserved)
     3,2,1,0: 1000 (output data rate (ODR) = 100Hz)
   */
+  // if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::GYRO_CONFIG0,
+  //                                   0x06, 0b01101000, 0b11101111)) {
+  //   this->logger->error("Failed to configure GYRO_CONFIG0 register.");
+  //   return false;
+  // }
+
+  // Temporary: 12.5hz ODR
   if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::GYRO_CONFIG0,
-                                    0x06, 0b01101000, 0b11101111)) {
+                                    0x06, 0b01101011, 0b11101111)) {
     this->logger->error("Failed to configure GYRO_CONFIG0 register.");
     return false;
   }
@@ -407,8 +415,16 @@ bool ICM42605PSensor::configureSensor() {
     4:          0 (reserved)
     3,2,1,0: 1000 (output data rate = 100Hz)
   */
+  // if
+  // (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::ACCEL_CONFIG0,
+  //                                   0x06, 0b01101000, 0b11101111)) {
+  //   this->logger->error("Failed to configure ACCEL_CONFIG0 register.");
+  //   return false;
+  // }
+
+  // Temporary: 12.5hz ODR
   if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::ACCEL_CONFIG0,
-                                    0x06, 0b01101000, 0b11101111)) {
+                                    0x06, 0b01101011, 0b11101111)) {
     this->logger->error("Failed to configure ACCEL_CONFIG0 register.");
     return false;
   }
@@ -556,21 +572,17 @@ void ICM42605PSensor::onReadTaskNotification(void *arg,
   case IMUSensorPort::State::READING: {
     // Drain one batch only. Hardware notifies when watermark is exceeded
     if (!self->batchReadFIFO(self->getFIFOSampleCount())) {
-      self->logger->error("Failed to batch read FIFO.");
+      self->logger->error("Read task: failed to batch read FIFO.");
     }
 
     break;
   }
   case IMUSensorPort::State::STOPPING: {
-    // Drain remaining FIFO samples, either one or multiple batches
+    self->logger->debug("Read task: draining remaining FIFO samples.");
     auto sampleCount = self->getFIFOSampleCount();
     while (sampleCount > 0) {
-      self->logger->debug("Read task: draining FIFO. Packet count = %d",
-                          sampleCount);
-      if (!self->batchReadFIFO(sampleCount)) {
-        self->logger->error("Failed to batch read FIFO.");
+      if (!self->batchReadFIFO(sampleCount))
         break;
-      }
       sampleCount = self->getFIFOSampleCount();
     }
 
@@ -595,19 +607,27 @@ bool ICM42605PSensor::enableFIFO() {
   Summary: enable writes to FIFO and watermark interrupt
   Bits:
     7:  0 (reserved)
-    6:  1 (partial reads enabled)
+    6:  0 (partial reads disabled)
     5:  1 (trigger interrupt when packetCount >= watermark)
     4:  0 (reserved)
     3:  0 (frame syncronization ("FSYNC") disabled)
     2:  1 (save temperature data)
     1:  1 (save gyro data)
     0:  1 (save accel data)
-  Note: FIFO config can be changed "on the fly" as indicated in the section
+
+  Note 1: partial reads are disabled because they're error-prone. The FIFO_DATA
+  pointer works at the byte level, not at the packet level. Any sort of error
+  (such as partial reads filled with 0xFFs for the trailing bytes) may shift it
+  and make parsing fail entirely for the latter packets, as a data byte is
+  confused with a header. With partial reads disabled, after each batch read the
+  pointer goes back to the beginning of the FIFO, which guarantees alignment.
+
+  Note 2: FIFO config can be changed "on the fly" as indicated in the section
   "6.4. FIFO configuration registers": "The values of these bits may change
   while the FIFO is being filled without corruption of the FIFO"
   */
   if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::FIFO_CONFIG1,
-                                    0x00, 0b01100111, 0b01101111)) {
+                                    0x00, 0b00100111, 0b01101111)) {
     this->logger->error(
         "Failed to enable FIFO writes by writing to FIFO_CONFIG1 register.");
     return false;
@@ -632,7 +652,7 @@ bool ICM42605PSensor::disableFIFO() {
   The previous value from enableFIFO() is used as the "default value".
   */
   if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::FIFO_CONFIG1,
-                                    0b01100111, 0x00, 0b01101111)) {
+                                    0b00100111, 0x00, 0b01101111)) {
     this->logger->error(
         "Failed to disable FIFO writes by writing to FIFO_CONFIG1 register.");
     return false;
@@ -683,35 +703,38 @@ bool ICM42605PSensor::batchReadFIFO(int32_t sampleCount) {
   }
 
   if (sampleCount < 0) {
-    this->logger->error("Invalid sample count.");
+    this->logger->error("Read task: invalid sample count.");
     return false;
   }
   if (sampleCount == 0) {
+    this->logger->debug("Read task: no samples to read from FIFO.");
     return true;
   }
 
+  this->logger->debug("Read task: reading %d samples batch from FIFO",
+                      sampleCount);
+
   std::array<uint8_t, ICM42605PSensor::FIFO_BUFFER_SIZE_BYTES> fifoDataBuffer;
-  const std::size_t fifoReadSampleSize =
-      std::min(static_cast<int>(sampleCount), IMU_READ_TASK_MAX_BATCH);
   const bool readResult = this->readRegisters(
       ICM42605PSensor::Registers::FIFO_DATA, fifoDataBuffer,
-      fifoReadSampleSize * ICM42605PSensor::FIFO_PACKET_SIZE_BYTES);
+      sampleCount * ICM42605PSensor::FIFO_PACKET_SIZE_BYTES);
   if (!readResult) {
-    this->logger->error("Failed to read FIFO data.");
+    this->logger->error("Read task: failed to read batch.");
     return false;
   }
 
   IMUSample sample{};
-  for (int i = 0; i < fifoReadSampleSize; i++) {
+  for (int i = 0; i < sampleCount; i++) {
     if (!this->parseFIFOPacket(fifoDataBuffer,
                                i * ICM42605PSensor::FIFO_PACKET_SIZE_BYTES,
                                sample)) {
-      this->logger->error("Failed to parse FIFO packet at index %d.", i);
+      this->logger->error("Read task: failed to parse FIFO packet at index %d.",
+                          i);
       continue;
     }
 
     if (!this->outputPipe->push(sample))
-      this->logger->warn("Read task: failed to push sample");
+      this->logger->warn("Read task: failed to push sample to output pipe");
   }
 
   return true;
@@ -738,6 +761,16 @@ bool ICM42605PSensor::parseFIFOPacket(
     1,0: ignored for now
   */
 
+  this->logger->debug(
+      "Read task: raw packet: 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X "
+      "0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X 0x%02X",
+      buffer[startIdx], buffer[startIdx + 1], buffer[startIdx + 2],
+      buffer[startIdx + 3], buffer[startIdx + 4], buffer[startIdx + 5],
+      buffer[startIdx + 6], buffer[startIdx + 7], buffer[startIdx + 8],
+      buffer[startIdx + 9], buffer[startIdx + 10], buffer[startIdx + 11],
+      buffer[startIdx + 12], buffer[startIdx + 13], buffer[startIdx + 14],
+      buffer[startIdx + 15]);
+
   const auto header = buffer[startIdx];
   const auto isFifoEmpty = (header & 0b10000000);
   const auto isAccelPresent = (header & 0b01000000);
@@ -745,7 +778,8 @@ bool ICM42605PSensor::parseFIFOPacket(
   const auto isTimestampPresent = (header & 0b00001100) == 0b00001000;
 
   if (isFifoEmpty) {
-    this->logger->warn("FIFO packet is empty.");
+    this->logger->warn("Read task: FIFO packet is empty. Header: %s (0x%02X)",
+                       std::bitset<8>(header).to_string().c_str(), header);
     return false;
   }
 
@@ -756,21 +790,30 @@ bool ICM42605PSensor::parseFIFOPacket(
         this->toUInt16(buffer[startIdx + 14], buffer[startIdx + 15]));
   }
 
+  uint32_t suspiciousBytesCount = 0;
+  constexpr uint32_t SUSPICIOUS_BYTES_THRESHOLD = 7;
+  for (uint32_t i = 0; i < FIFO_PACKET_SIZE_BYTES; ++i) {
+    if (buffer[startIdx + i] == 0xFF)
+      ++suspiciousBytesCount;
+  }
+
   int16_t rawAccelX = 0, rawAccelY = 0, rawAccelZ = 0;
   if (isAccelPresent) {
     rawAccelX = this->toInt16(buffer[startIdx + 1], buffer[startIdx + 2]);
     if (rawAccelX == INVALID_SAMPLE_RAW_VALUE) {
-      this->logger->error("Invalid accel X sample.");
+      this->logger->error("Read task: invalid accel X sample.");
       return false;
     }
+
     rawAccelY = this->toInt16(buffer[startIdx + 3], buffer[startIdx + 4]);
     if (rawAccelY == INVALID_SAMPLE_RAW_VALUE) {
-      this->logger->error("Invalid accel Y sample.");
+      this->logger->error("Read task: invalid accel Y sample.");
       return false;
     }
+
     rawAccelZ = this->toInt16(buffer[startIdx + 5], buffer[startIdx + 6]);
     if (rawAccelZ == INVALID_SAMPLE_RAW_VALUE) {
-      this->logger->error("Invalid accel Z sample.");
+      this->logger->error("Read task: invalid accel Z sample.");
       return false;
     }
   }
@@ -779,31 +822,36 @@ bool ICM42605PSensor::parseFIFOPacket(
   if (isGyroPresent) {
     rawGyroRollRate = this->toInt16(buffer[startIdx + 7], buffer[startIdx + 8]);
     if (rawGyroRollRate == INVALID_SAMPLE_RAW_VALUE) {
-      this->logger->error("Invalid gyro roll sample.");
+      this->logger->error("Read task: invalid gyro roll sample.");
       return false;
     }
+
     rawGyroPitchRate =
         this->toInt16(buffer[startIdx + 9], buffer[startIdx + 10]);
     if (rawGyroPitchRate == INVALID_SAMPLE_RAW_VALUE) {
-      this->logger->error("Invalid gyro pitch sample.");
+      this->logger->error("Read task: invalid gyro pitch sample.");
       return false;
     }
+
     rawGyroYawRate =
         this->toInt16(buffer[startIdx + 11], buffer[startIdx + 12]);
     if (rawGyroYawRate == INVALID_SAMPLE_RAW_VALUE) {
-      this->logger->error("Invalid gyro yaw sample.");
+      this->logger->error("Read task: invalid gyro yaw sample.");
       return false;
     }
   }
 
   const int16_t rawTemp = static_cast<int8_t>(buffer[startIdx + 13]);
 
-  const auto isValid =
-      !isFifoEmpty && isAccelPresent && isGyroPresent && isTimestampPresent;
+  const auto isValid = !isFifoEmpty && isAccelPresent && isGyroPresent &&
+                       isTimestampPresent &&
+                       suspiciousBytesCount <= SUSPICIOUS_BYTES_THRESHOLD;
   if (!isValid) {
     this->logger->warn(
-        "FIFO packet is empty or incomplete. Header: %s (0x%02X)",
-        std::bitset<8>(header).to_string().c_str(), header);
+        "FIFO packet is empty, incomplete or suspicious. Header: %s (0x%02X), "
+        "0xFF byte count: %u",
+        std::bitset<8>(header).to_string().c_str(), header,
+        suspiciousBytesCount);
   }
 
   // Warning! Don't use the values if the sample is invalid, but print them
@@ -955,8 +1003,8 @@ bool ICM42605PSensor::writeAndVerifyRegister(const uint8_t address,
   }
   if ((buffer[0] & mask) != (defaultValue & mask)) {
     this->logger->error(
-        "Register: %02X does not have the expected default value. "
-        "Expected: %02X, Read: %02X",
+        "Register: 0x%02X does not have the expected default value. "
+        "Expected: 0x%02X, Read: 0x%02X",
         address, defaultValue, buffer[0]);
     return false;
   }
@@ -972,8 +1020,8 @@ bool ICM42605PSensor::writeAndVerifyRegister(const uint8_t address,
   }
   if ((buffer[0] & mask) != (newValue & mask)) {
     this->logger->error(
-        "Register: %02X does not have the expected value after write. "
-        "Expected: %02X, Read: %02X",
+        "Register: 0x%02X does not have the expected value after write. "
+        "Expected: 0x%02X, Read: 0x%02X",
         address, newValue, buffer[0]);
     return false;
   }

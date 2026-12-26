@@ -71,8 +71,7 @@ private:
       0x68; // 110100 + 0 (slave address + AD0 low)
   static constexpr int32_t TRANSACTION_TIMEOUT_MS = 100;
   static constexpr uint32_t FIFO_PACKET_SIZE_BYTES = 16;
-  static constexpr uint32_t FIFO_BUFFER_SIZE_BYTES =
-      IMU_READ_TASK_MAX_BATCH * FIFO_PACKET_SIZE_BYTES;
+  static constexpr uint32_t FIFO_BUFFER_SIZE_BYTES = 2080;
   static constexpr int16_t INVALID_SAMPLE_RAW_VALUE = -32768;
 
   static constexpr uint8_t REG_BANK_0 = 0x00;

@@ -24,8 +24,9 @@ static constexpr uint32_t MAX_BLOCKING_TIME_AFTER_STOP_TICKS = pdMS_TO_TICKS(
 inline constexpr int LED_TASK_STACK_SIZE = 1024;
 inline constexpr int LED_TASK_PRIORITY = 3;
 
-inline constexpr int IMU_READ_TASK_STACK_SIZE = 4096;
-inline constexpr int IMU_READ_TASK_MAX_BATCH = 32;
+inline constexpr int IMU_READ_TASK_STACK_SIZE = 6144;
+inline constexpr int IMU_READ_TASK_MAX_BATCH =
+    32; // TODO: migrate to MPU6050Sensor class
 inline constexpr int IMU_READ_TASK_PRIORITY = 5;
 
 inline constexpr int PROCESS_TASK_STACK_SIZE = 4096;

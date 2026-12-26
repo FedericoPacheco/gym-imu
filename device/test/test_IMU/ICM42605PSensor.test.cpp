@@ -191,8 +191,7 @@ TEST(ICM42605PSensor_onReadTaskNotification,
   for (size_t i = 0; i < fifoTimestamps.size(); ++i) {
     const size_t packetOffset = i * fifoPacketSize;
     fifoData[packetOffset] = 0b01101000;
-    fifoData[packetOffset + 14] =
-        static_cast<uint8_t>(fifoTimestamps[i] >> 8);
+    fifoData[packetOffset + 14] = static_cast<uint8_t>(fifoTimestamps[i] >> 8);
     fifoData[packetOffset + 15] =
         static_cast<uint8_t>(fifoTimestamps[i] & 0xFF);
   }
@@ -451,8 +450,37 @@ TEST(ICM42605PSensor_onReadTaskNotification,
   instance->requestStopAsync();
 }
 
+TEST(ICM42605Sensor_onReadTaskNotification,
+     DoesNotPushSuspiciousSamplesWithMany0xFFValues) {
+  auto deps = buildDefaultDependencies();
+  auto *runner =
+      static_cast<DeterministicNotificationRunner *>(deps.runner.get());
+  auto *outputPipe = deps.outputPipe.get();
+  auto *i2c = deps.i2c.get();
+  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ASSERT_NE(instance, nullptr);
+
+  std::array<uint8_t, 2> fifoCount = {0x00, 0x01};
+  EXPECT_CALL(*i2c, transmitReceive(_, _, _, _, _, _)).Times(AnyNumber());
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_COUNTH)), 1, _, 2, _))
+      .WillOnce(DoAll(SetArrayArgument<3>(fifoCount.begin(), fifoCount.end()),
+                      Return(ESP_OK)));
+  std::array<uint8_t, 16> packet = {0x68, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                    0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                                    0xFF, 0xFF, 0xFF, 0xFF};
+  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_DATA)), 1, _, 16, _))
+      .WillOnce(DoAll(SetArrayArgument<3>(packet.begin(), packet.end()),
+                      Return(ESP_OK)));
+  EXPECT_CALL(*outputPipe, push(_)).Times(0);
+
+  instance->beginAsync();
+  runner->notify();
+  runner->runOneStep();
+  instance->requestStopAsync();
+}
+
 TEST(ICM42605PSensor_onReadTaskNotification,
-     DrainsMultipleFIFOBatchesAndNotifiesCoordinatorWhenStopping) {
+     DrainsFIFOAndNotifiesCoordinatorWhenStopping) {
   auto deps = buildDefaultDependencies();
   auto *runner =
       static_cast<DeterministicNotificationRunner *>(deps.runner.get());
@@ -462,35 +490,24 @@ TEST(ICM42605PSensor_onReadTaskNotification,
   ICM42605PSensor *instance = getInstanceWith(std::move(deps));
   ASSERT_NE(instance, nullptr);
 
-  std::array<uint8_t, 2> fifoCount33 = {0x00, 0x21};
-  std::array<uint8_t, 2> fifoCount1 = {0x00, 0x01};
-  std::array<uint8_t, 2> fifoCount0 = {0x00, 0x00};
-  std::array<uint8_t, IMU_READ_TASK_MAX_BATCH * 16> firstBatch{};
-  for (size_t i = 0; i < IMU_READ_TASK_MAX_BATCH; ++i)
-    firstBatch[i * 16] = 0b01101000;
-  std::array<uint8_t, 16> secondBatch = {0b01101000};
+  std::array<uint8_t, 2> fifoCount = {0x00, 0x21};
+  std::array<uint8_t, 2> fifoCountEmpty = {0x00, 0x00};
+  std::array<uint8_t, 33 * 16> fifoData{};
+  for (size_t i = 0; i < 33; ++i)
+    fifoData[i * 16] = 0b01101000;
 
   EXPECT_CALL(*i2c, transmitReceive(_, _, _, _, _, _)).Times(AnyNumber());
   EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_COUNTH)), 1, _, 2, _))
-      .WillOnce(DoAll(SetArrayArgument<3>(fifoCount33.begin(),
-                                         fifoCount33.end()),
+      .WillOnce(DoAll(SetArrayArgument<3>(fifoCount.begin(), fifoCount.end()),
                       Return(ESP_OK)))
-      .WillOnce(DoAll(SetArrayArgument<3>(fifoCount1.begin(), fifoCount1.end()),
-                      Return(ESP_OK)))
-      .WillOnce(DoAll(SetArrayArgument<3>(fifoCount0.begin(), fifoCount0.end()),
+      .WillOnce(DoAll(SetArrayArgument<3>(fifoCountEmpty.begin(),
+                                          fifoCountEmpty.end()),
                       Return(ESP_OK)));
   EXPECT_CALL(*i2c,
-              transmitReceive(_, Pointee(Eq(FIFO_DATA)), 1, _,
-                              IMU_READ_TASK_MAX_BATCH * 16, _))
-      .WillOnce(DoAll(SetArrayArgument<3>(firstBatch.begin(), firstBatch.end()),
+              transmitReceive(_, Pointee(Eq(FIFO_DATA)), 1, _, 33 * 16, _))
+      .WillOnce(DoAll(SetArrayArgument<3>(fifoData.begin(), fifoData.end()),
                       Return(ESP_OK)));
-  EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_DATA)), 1, _, 16, _))
-      .WillOnce(DoAll(SetArrayArgument<3>(secondBatch.begin(),
-                                         secondBatch.end()),
-                      Return(ESP_OK)));
-  EXPECT_CALL(*outputPipe, push(_))
-      .Times(IMU_READ_TASK_MAX_BATCH + 1)
-      .WillRepeatedly(Return(true));
+  EXPECT_CALL(*outputPipe, push(_)).Times(33).WillRepeatedly(Return(true));
 
   instance->beginAsync();
   instance->requestStopAsync();

@@ -458,7 +458,7 @@ bool ICM42605Sensor::configureSensor() {
   Packet size: 16 bytes
   Queue capacity: (2048-16*2)/16 = 126 packets (1.26s of data at 100Hz sampling
   rate)
-  Chosen value: IMU_READ_TASK_MAX_BATCH = ceil(1/4*126) = 32 (0x0020)
+  Chosen value: ceil(1/4*126) = 32 (0x0020)
   */
   if (!this->writeAndVerifyRegister(ICM42605Sensor::Registers::FIFO_CONFIG2,
                                     0x00, 0x20, 0xff) ||
@@ -548,7 +548,7 @@ void IRAM_ATTR ICM42605Sensor::isrHandler(void *arg) {
 }
 
 void ICM42605Sensor::onReadTaskNotification(void *arg,
-                                             uint32_t notificationValue) {
+                                            uint32_t notificationValue) {
   ICM42605Sensor *self = static_cast<ICM42605Sensor *>(arg);
   if (!self)
     return;
@@ -702,9 +702,9 @@ bool ICM42605Sensor::batchReadFIFO(int32_t sampleCount) {
                       sampleCount);
 
   std::array<uint8_t, ICM42605Sensor::FIFO_BUFFER_SIZE_BYTES> fifoDataBuffer;
-  const bool readResult = this->readRegisters(
-      ICM42605Sensor::Registers::FIFO_DATA, fifoDataBuffer,
-      sampleCount * ICM42605Sensor::FIFO_PACKET_SIZE_BYTES);
+  const bool readResult =
+      this->readRegisters(ICM42605Sensor::Registers::FIFO_DATA, fifoDataBuffer,
+                          sampleCount * ICM42605Sensor::FIFO_PACKET_SIZE_BYTES);
   if (!readResult) {
     this->logger->error("Read task: failed to read batch.");
     return false;
@@ -905,8 +905,8 @@ bool ICM42605Sensor::readRegistersTimestamp(uint32_t &timestampTicks) {
   }
 
   std::array<uint8_t, 3> timestampBuffer;
-  const bool readSucceeded = this->readRegisters(
-      ICM42605Sensor::Registers::TMSTVAL0, timestampBuffer);
+  const bool readSucceeded =
+      this->readRegisters(ICM42605Sensor::Registers::TMSTVAL0, timestampBuffer);
 
   // Always return to bank 0, which holds the sensor data registers
   const bool bankRestored = this->writeRegister(
@@ -950,8 +950,7 @@ inline int16_t ICM42605Sensor::toInt16(const uint8_t msb, const uint8_t lsb) {
   return static_cast<int16_t>((static_cast<uint16_t>(msb) << 8) |
                               static_cast<uint16_t>(lsb));
 }
-inline uint16_t ICM42605Sensor::toUInt16(const uint8_t msb,
-                                          const uint8_t lsb) {
+inline uint16_t ICM42605Sensor::toUInt16(const uint8_t msb, const uint8_t lsb) {
   return static_cast<uint16_t>((static_cast<uint16_t>(msb) << 8) |
                                static_cast<uint16_t>(lsb));
 }
@@ -971,9 +970,9 @@ inline void ICM42605Sensor::resetNextSeq() {
 }
 
 bool ICM42605Sensor::writeAndVerifyRegister(const uint8_t address,
-                                             const uint8_t defaultValue,
-                                             const uint8_t newValue,
-                                             const uint8_t mask) {
+                                            const uint8_t defaultValue,
+                                            const uint8_t newValue,
+                                            const uint8_t mask) {
   /*
   Purpose: detect communication errors or a damaged sensor digital front-end
   First, check that the register has the default value as specified in the
@@ -1220,8 +1219,8 @@ bool ICM42605Sensor::selfTest() {
   return allPassed;
 }
 bool ICM42605Sensor::getMeanSensorValues(uint32_t n,
-                                          std::array<float, 3> &accelMean,
-                                          std::array<float, 3> &gyroMean) {
+                                         std::array<float, 3> &accelMean,
+                                         std::array<float, 3> &gyroMean) {
   constexpr float MAX_READ_FAILURES = 10;
 
   std::array<int32_t, 3> accelSum = {0, 0, 0};
@@ -1288,8 +1287,8 @@ bool ICM42605Sensor::getMeanSensorValues(uint32_t n,
 
 template <std::size_t N>
 bool ICM42605Sensor::readRegisters(const uint8_t startAddress,
-                                    std::array<uint8_t, N> &outputBuffer,
-                                    const std::size_t n) {
+                                   std::array<uint8_t, N> &outputBuffer,
+                                   const std::size_t n) {
 
   // Allow reads shorter than the outputBuffer size
   if (outputBuffer.empty())
@@ -1312,8 +1311,7 @@ bool ICM42605Sensor::readRegisters(const uint8_t startAddress,
                             "I2C read transaction failed");
   return true;
 }
-bool ICM42605Sensor::writeRegister(const uint8_t address,
-                                    const uint8_t value) {
+bool ICM42605Sensor::writeRegister(const uint8_t address, const uint8_t value) {
   const std::array<uint8_t, 2> data = {address, value};
 
   const esp_err_t result =

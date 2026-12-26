@@ -373,7 +373,7 @@ void MPU6050Sensor::batchReadDMPQueue(uint16_t initialFifoCount) {
     this->logger->warn("Read task: failed to read temperature register");
 
   while (currentFifoCount >= MPU6050Sensor::FIFO_PACKET_SIZE &&
-         packetsProcessed < IMU_READ_TASK_MAX_BATCH) {
+         packetsProcessed < MPU6050Sensor::MAX_PACKET_BATCH) {
 
     wasBufferReadError = this->sensor->readFIFO(MPU6050Sensor::FIFO_PACKET_SIZE,
                                                 sensorBuffer) != ESP_OK;

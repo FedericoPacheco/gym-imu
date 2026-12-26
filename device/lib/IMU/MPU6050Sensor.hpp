@@ -41,6 +41,8 @@ a workaround for the limitations of the available hardware here in Argentina.
 
 class MPU6050Sensor : public IMUSensorPort {
 public:
+  static constexpr int MAX_PACKET_BATCH = 32;
+
   static MPU6050Sensor *
   getInstance(LoggerPort *logger,
               std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> pipe,

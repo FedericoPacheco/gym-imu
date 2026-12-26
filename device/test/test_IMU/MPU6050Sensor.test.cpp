@@ -433,13 +433,14 @@ TEST(MPU6050Sensor_onReadTaskNotification,
 
   EXPECT_CALL(*sensor, resetFIFO()).Times(2);
   EXPECT_CALL(*sensor, getFIFOCount())
-      .WillOnce(Return((IMU_READ_TASK_MAX_BATCH + 2) * FIFO_PACKET_SIZE));
+      .WillOnce(
+          Return((MPU6050Sensor::MAX_PACKET_BATCH + 2) * FIFO_PACKET_SIZE));
   EXPECT_CALL(*sensor, lastError()).WillOnce(Return(ESP_OK));
   EXPECT_CALL(*sensor, readFIFO(FIFO_PACKET_SIZE, _))
-      .Times(IMU_READ_TASK_MAX_BATCH)
+      .Times(MPU6050Sensor::MAX_PACKET_BATCH)
       .WillRepeatedly(Invoke(fillDeterministicFIFOPacket));
   EXPECT_CALL(*pipe, push(_))
-      .Times(IMU_READ_TASK_MAX_BATCH)
+      .Times(MPU6050Sensor::MAX_PACKET_BATCH)
       .WillRepeatedly(Return(true));
 
   instance->beginAsync();

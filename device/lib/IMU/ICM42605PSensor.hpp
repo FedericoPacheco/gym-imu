@@ -16,33 +16,38 @@
 #include <ports/FreeRTOS/FreeRTOSPort.hpp>
 #include <ports/I2C/I2CMasterPort.hpp>
 
-/**
-Wiring:
-Sensor: Logic analyzer
-GND: GND
-SCL: CH1
-SDA: CH2
-INT: CH3
+// TODO: tweak FIFO watermark for performance
 
-Software configuration (PulseView):
-Add protocol decoder > Search "I2C" > Set the following parameters:
-SCL: D0,
-SDA: D1,
-Displayed slave address format: shifted
-Make sure that: analyzer sampling frequency >>> I2C clock frequency
+/*
+Overview:
+A driver to interface with the ICM42605 IMU Sensor over I2C, with its general
+structure and functionality inspired in the MPU6050Sensor class. Implemented
+from scratch with the datasheet as a reference and direct writes to and reads
+from sensor registers. Extensive notes are available on the implementation
+file.
 
-Relevant sections from datasheet (inside docs/assets/datasheets):
-* I2C communication: 9.3. I2C Interface, 9.4. I2C Communications Protocol
-* Filters (notch, anti-alias, low-pass): 5. Signal path
-* Data queue: 6. FIFO
-* Sensor operation: 12. User notes
-* Registers: 13. Register map
-
-Espressif docs:
+Development notes:
+- Logic analyzer (24Mhz, 8-channel, Saleae clone):
+  * How to wire:
+    GND: GND,
+    SCL: CH1,
+    SDA: CH2,
+    INT: CH3
+  * Software configuration (PulseView):
+    Add protocol decoder > Search "I2C" > Set the following parameters:
+    SCL: D0,
+    SDA: D1,
+    Displayed slave address format: shifted
+    Make sure that: analyzer sampling frequency >>> I2C clock frequency
+- Relevant sections from datasheet (inside docs/assets/datasheets):
+  * I2C communication: 9.3. I2C Interface, 9.4. I2C Communications Protocol
+  * Filters (notch, anti-alias, low-pass): 5. Signal path
+  * Data queue: 6. FIFO
+  * Sensor operation: 12. User notes
+  * Registers: 13. Register map
+- I2C Espressif docs:
 https://docs.espressif.com/projects/esp-idf/en/release-v5.5/esp32s3/api-reference/peripherals/i2c.html
 */
-
-// TODO: tweak FIFO watermark for performance
 
 class ICM42605PSensor : public IMUSensorPort {
 public:

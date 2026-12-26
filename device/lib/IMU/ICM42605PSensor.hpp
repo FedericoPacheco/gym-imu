@@ -72,7 +72,7 @@ public:
       std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
       TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
       std::unique_ptr<I2CMasterPort> i2c,
-      OutputDataRate odr = OutputDataRate::ODR_100_HZ,
+      OutputDataRate odr = OutputDataRate::ODR_100_HZ, bool doSelfTest = false,
       gpio_num_t SCLPin = GPIO_NUM_6, gpio_num_t SDAPin = GPIO_NUM_5,
       gpio_num_t INTPin = GPIO_NUM_4, uint32_t busClockSpeedHz = 400000);
 
@@ -166,6 +166,7 @@ private:
   OutputDataRate odr;
   gpio_num_t SCLPin, SDAPin, INTPin;
   uint32_t busClockSpeedHz;
+  bool doSelfTest;
   i2c_master_bus_handle_t busHandle;
   i2c_master_dev_handle_t deviceHandle;
   std::atomic<State> state{State::IDLE};
@@ -187,8 +188,8 @@ private:
          std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
          TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
          std::unique_ptr<I2CMasterPort> i2c, OutputDataRate odr,
-         gpio_num_t SCLPin, gpio_num_t SDAPin, gpio_num_t INTPin,
-         uint32_t busClockSpeedHz);
+         bool doSelfTest, gpio_num_t SCLPin, gpio_num_t SDAPin,
+         gpio_num_t INTPin, uint32_t busClockSpeedHz);
   bool initializeI2CBus();
   bool addSensorToI2CBus();
   bool testConnection();
@@ -230,9 +231,9 @@ private:
   // Sensor integrity
   bool writeAndVerifyRegister(const uint8_t address, const uint8_t defaultValue,
                               const uint8_t newValue, const uint8_t mask);
-  void selfTest();
-  std::tuple<bool, std::array<float, 3>, std::array<float, 3>>
-  getMeanSensorValues(uint32_t n = 200);
+  bool selfTest();
+  bool getMeanSensorValues(uint32_t n, std::array<float, 3> &accelMean,
+                           std::array<float, 3> &gyroMean);
 
   // Communication helpers
   template <std::size_t N>

@@ -9,8 +9,9 @@ ICM42605PSensor *ICM42605PSensor::getInstance(
     LoggerPort *logger,
     std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
     TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
-    std::unique_ptr<I2CMasterPort> i2c, OutputDataRate odr, gpio_num_t SCLPin,
-    gpio_num_t SDAPin, gpio_num_t INTPin, uint32_t busClockSpeedHz) {
+    std::unique_ptr<I2CMasterPort> i2c, OutputDataRate odr, bool doSelfTest,
+    gpio_num_t SCLPin, gpio_num_t SDAPin, gpio_num_t INTPin,
+    uint32_t busClockSpeedHz) {
 
   if (ICM42605PSensor::instanceState.semaphoreHandle == nullptr) {
     rtosTaskEnterCritical(&ICM42605PSensor::instanceState.mux);
@@ -38,7 +39,7 @@ ICM42605PSensor *ICM42605PSensor::getInstance(
   if (!ICM42605PSensor::instanceState.instance) {
     ICM42605PSensor::instanceState.instance = ICM42605PSensor::create(
         logger, outputPipe, coordinator, std::move(runner), std::move(i2c), odr,
-        SCLPin, SDAPin, INTPin, busClockSpeedHz);
+        doSelfTest, SCLPin, SDAPin, INTPin, busClockSpeedHz);
   }
   ICM42605PSensor *instance = ICM42605PSensor::instanceState.instance.get();
   rtosSemaphoreGive(ICM42605PSensor::instanceState.semaphoreHandle);
@@ -205,8 +206,9 @@ std::unique_ptr<ICM42605PSensor> ICM42605PSensor::create(
     LoggerPort *logger,
     std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
     TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
-    std::unique_ptr<I2CMasterPort> i2c, OutputDataRate odr, gpio_num_t SCLPin,
-    gpio_num_t SDAPin, gpio_num_t INTPin, uint32_t busClockSpeedHz) {
+    std::unique_ptr<I2CMasterPort> i2c, OutputDataRate odr, bool doSelfTest,
+    gpio_num_t SCLPin, gpio_num_t SDAPin, gpio_num_t INTPin,
+    uint32_t busClockSpeedHz) {
 
   if (!logger || !outputPipe || !runner || !i2c || !coordinator)
     return nullptr;
@@ -223,7 +225,8 @@ std::unique_ptr<ICM42605PSensor> ICM42605PSensor::create(
     return nullptr;
   if (!imu->testConnection())
     return nullptr;
-  imu->selfTest();
+  if (doSelfTest && !imu->selfTest())
+    return nullptr;
   if (!imu->startTask())
     return nullptr;
   if (!imu->configureInterrupts())
@@ -1024,7 +1027,7 @@ Self-Test Implementation" (in docs/assets/datasheets)
 - Reference implementation (limited reuse, Invensense copyright):
 https://github.com/MicrochipTech/ml-samd21-iot-imu-data-logger/blob/main/firmware/Icm426xx/Icm426xxSelfTest.c
 */
-void ICM42605PSensor::selfTest() {
+bool ICM42605PSensor::selfTest() {
   this->logger->debug("Starting self-test.");
 
   // 1. Configure sensors trying to match the configuration used during
@@ -1037,7 +1040,7 @@ void ICM42605PSensor::selfTest() {
       !this->writeRegister(ICM42605PSensor::Registers::ACCEL_CONFIG0,
                            0b01100110)) {
     this->logger->error("Self test: failed to configure scales and ODR.");
-    return;
+    return false;
   }
   // Gyro: third order UI filter, 100Hz = max{400Hz,ODR} bandwidth
   // Accel: third order UI filter, 100Hz bandwidth
@@ -1048,22 +1051,21 @@ void ICM42605PSensor::selfTest() {
       !this->writeRegister(ICM42605PSensor::Registers::GYRO_ACCEL_CONFIG0,
                            0x44)) {
     this->logger->error("Self test: failed to configure UI filters.");
-    return;
+    return false;
   }
 
   // 2. Turn on sensors in low noise mode and sample them on regular operation
   if (!this->writeRegister(ICM42605PSensor::Registers::PWR_MGMT0, 0b00001111)) {
     this->logger->error(
         "Self test: failed to turn on sensors in low noise mode.");
-    return;
+    return false;
   }
   rtosTaskDelay(pdMS_TO_TICKS(
       100)); // At least 200 us without register writes and 45ms gyro turned on
-  auto [samplingSucceeded, accelRegularMeans, gyroRegularMeans] =
-      this->getMeanSensorValues();
-  if (!samplingSucceeded) {
+  std::array<float, 3> accelRegularMeans, gyroRegularMeans;
+  if (!this->getMeanSensorValues(100, accelRegularMeans, gyroRegularMeans)) {
     this->logger->error("Self test: failed to sample regular sensor values.");
-    return;
+    return false;
   }
 
   // 3. Enable self-test for both sensors (actuate internal spring-masses) and
@@ -1071,14 +1073,13 @@ void ICM42605PSensor::selfTest() {
   if (!this->writeRegister(ICM42605PSensor::Registers::SELF_TEST_CONFIG,
                            0b01111111)) {
     this->logger->error("Self test: failed to enable self-test.");
-    return;
+    return false;
   }
   rtosTaskDelay(pdMS_TO_TICKS(250));
-  auto [samplingSucceededSelfTest, accelSelfTestMeans, gyroSelfTestMeans] =
-      this->getMeanSensorValues();
-  if (!samplingSucceededSelfTest) {
+  std::array<float, 3> accelSelfTestMeans, gyroSelfTestMeans;
+  if (!this->getMeanSensorValues(100, accelSelfTestMeans, gyroSelfTestMeans)) {
     this->logger->error("Self test: failed to sample self-test sensor values.");
-    return;
+    return false;
   }
 
   // 4. Read self-test results generated during manufacturing
@@ -1088,7 +1089,7 @@ void ICM42605PSensor::selfTest() {
       !this->readRegisters(ICM42605PSensor::Registers::XG_ST_DATA,
                            rawGyroFactorySelfTestResult)) {
     this->logger->error("Self test: failed to read gyro self-test results.");
-    return;
+    return false;
   }
   std::array<uint8_t, 3> rawAccelFactorySelfTestResult;
   if (!this->writeRegister(ICM42605PSensor::Registers::REG_BANK_SEL,
@@ -1097,11 +1098,10 @@ void ICM42605PSensor::selfTest() {
                            rawAccelFactorySelfTestResult)) {
     this->logger->error(
         "Self test: failed to read accelerometer accel self-test results.");
-    return;
+    return false;
   }
 
   // 5. Compute results
-
   /*
   Almost the same formula on both sources listed earlier.
   Don't know exactly the rationale of the formula or why it works.
@@ -1179,17 +1179,22 @@ void ICM42605PSensor::selfTest() {
                             rawGyroFactorySelfTestResult[2])};
 
   const std::array<const char *, 3> axes = {"X", "Y", "Z"};
+  bool allPassed = true;
   for (uint32_t i = 0; i < 3; i++) {
     if (accelSelfTestPassed[i])
       this->logger->debug("Accelerometer %s-axis self-test passed.", axes[i]);
-    else
+    else {
       this->logger->warn("Accelerometer %s-axis self-test failed.", axes[i]);
+      allPassed = false;
+    }
   }
   for (uint32_t i = 0; i < 3; i++) {
     if (gyroSelfTestPassed[i])
       this->logger->debug("Gyroscope %s-axis self-test passed.", axes[i]);
-    else
+    else {
       this->logger->warn("Gyroscope %s-axis self-test failed.", axes[i]);
+      allPassed = false;
+    }
   }
 
   this->logger->debug(
@@ -1209,17 +1214,14 @@ void ICM42605PSensor::selfTest() {
   // sufficient.
   this->writeRegister(ICM42605PSensor::Registers::REG_BANK_SEL,
                       ICM42605PSensor::REG_BANK_0);
-  // this->writeRegister(ICM42605PSensor::Registers::SELF_TEST_CONFIG, 0x00);
-  // this->writeRegister(ICM42605PSensor::Registers::GYRO_ACCEL_CONFIG0, 0x11);
-  // this->writeRegister(ICM42605PSensor::Registers::GYRO_CONFIG1, 0x16);
-  // this->writeRegister(ICM42605PSensor::Registers::ACCEL_CONFIG1, 0x0d);
-  // this->writeRegister(ICM42605PSensor::Registers::GYRO_CONFIG0, 0x06);
-  // this->writeRegister(ICM42605PSensor::Registers::ACCEL_CONFIG0, 0x06);
 
   this->logger->debug("Self-test completed.");
+
+  return allPassed;
 }
-std::tuple<bool, std::array<float, 3>, std::array<float, 3>>
-ICM42605PSensor::getMeanSensorValues(uint32_t n) {
+bool ICM42605PSensor::getMeanSensorValues(uint32_t n,
+                                          std::array<float, 3> &accelMean,
+                                          std::array<float, 3> &gyroMean) {
   constexpr float MAX_READ_FAILURES = 10;
 
   std::array<int32_t, 3> accelSum = {0, 0, 0};
@@ -1274,14 +1276,14 @@ ICM42605PSensor::getMeanSensorValues(uint32_t n) {
     rtosTaskDelay(pdMS_TO_TICKS(10));
   }
 
-  std::array<float, 3> accelMean = {0.0f, 0.0f, 0.0f};
-  std::array<float, 3> gyroMean = {0.0f, 0.0f, 0.0f};
+  accelMean = {0.0f, 0.0f, 0.0f};
+  gyroMean = {0.0f, 0.0f, 0.0f};
   for (uint32_t i = 0; i < 3; i++) {
     accelMean[i] = static_cast<float>(accelSum[i]) / n;
     gyroMean[i] = static_cast<float>(gyroSum[i]) / n;
   }
 
-  return {samplingSucceeded, accelMean, gyroMean};
+  return samplingSucceeded;
 }
 
 template <std::size_t N>

@@ -8,14 +8,14 @@
 #include "doubles/PipesDoubles.hpp"
 #include <Constants.hpp>
 #include <DeterministicNotificationRunner.hpp>
-#include <ICM42605PSensor.hpp>
+#include <ICM42605Sensor.hpp>
 #include <array>
 
 namespace {
 
 LoggerDouble logger;
 
-// Register addresses are private in ICM42605PSensor
+// Register addresses are private in ICM42605Sensor
 constexpr uint8_t FIFO_COUNTH = 0x2e;
 constexpr uint8_t FIFO_COUNTL = 0x2f;
 constexpr uint8_t FIFO_DATA = 0x30;
@@ -33,14 +33,14 @@ using ::testing::WithArg;
 
 // ----------------------------------------------------------------------------------------------------
 // Helpers for setting up tests
-struct ICM42605PSensorDependencies {
+struct ICM42605SensorDependencies {
   std::shared_ptr<NiceMock<PipeDouble>> outputPipe;
   std::unique_ptr<NiceMock<I2CMasterDouble>> i2c;
   std::unique_ptr<NotificationRunner> runner;
   TaskHandle_t coordinator;
 };
-ICM42605PSensorDependencies buildDefaultDependencies() {
-  ICM42605PSensor::resetInstanceForTests();
+ICM42605SensorDependencies buildDefaultDependencies() {
+  ICM42605Sensor::resetInstanceForTests();
 
   // Initialization
   resetFreeRTOSPortFakes();
@@ -53,7 +53,7 @@ ICM42605PSensorDependencies buildDefaultDependencies() {
   gpioSetConfig_fake.return_val = ESP_OK;
   gpioAddISRHandler_fake.return_val = ESP_OK;
 
-  ICM42605PSensorDependencies deps;
+  ICM42605SensorDependencies deps;
   deps.outputPipe = std::make_shared<NiceMock<PipeDouble>>();
   deps.i2c = std::make_unique<NiceMock<I2CMasterDouble>>();
   deps.runner = std::make_unique<DeterministicNotificationRunner>();
@@ -116,8 +116,8 @@ ICM42605PSensorDependencies buildDefaultDependencies() {
   return deps;
 }
 
-ICM42605PSensor *getInstanceWith(ICM42605PSensorDependencies &&deps) {
-  return ICM42605PSensor::getInstance(&logger, deps.outputPipe,
+ICM42605Sensor *getInstanceWith(ICM42605SensorDependencies &&deps) {
+  return ICM42605Sensor::getInstance(&logger, deps.outputPipe,
                                       &deps.coordinator, std::move(deps.runner),
                                       std::move(deps.i2c));
 }
@@ -125,14 +125,14 @@ ICM42605PSensor *getInstanceWith(ICM42605PSensorDependencies &&deps) {
 // ----------------------------------------------------------------------------------------------------
 // Sensor sampling tests
 
-TEST(ICM42605PSensor_onReadTaskNotification,
+TEST(ICM42605Sensor_onReadTaskNotification,
      ParsePacketOnReadingStateCorrectlyAndPushesToOutputPipe) {
   auto deps = buildDefaultDependencies();
   auto *runner =
       static_cast<DeterministicNotificationRunner *>(deps.runner.get());
   auto *outputPipe = deps.outputPipe.get();
   auto *i2c = deps.i2c.get();
-  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ICM42605Sensor *instance = getInstanceWith(std::move(deps));
   ASSERT_NE(instance, nullptr);
 
   std::array<uint8_t, 2> fifoCount = {0x00, 0x01};
@@ -175,14 +175,14 @@ TEST(ICM42605PSensor_onReadTaskNotification,
   EXPECT_EQ(pushed[0].t, 0);
 }
 
-TEST(ICM42605PSensor_onReadTaskNotification,
+TEST(ICM42605Sensor_onReadTaskNotification,
      ConvertsFIFOTimestampsToMicrosecondsAcrossTimestampWraparound) {
   auto deps = buildDefaultDependencies();
   auto *runner =
       static_cast<DeterministicNotificationRunner *>(deps.runner.get());
   auto *outputPipe = deps.outputPipe.get();
   auto *i2c = deps.i2c.get();
-  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ICM42605Sensor *instance = getInstanceWith(std::move(deps));
   ASSERT_NE(instance, nullptr);
 
   constexpr size_t fifoPacketSize = 16;
@@ -225,14 +225,14 @@ TEST(ICM42605PSensor_onReadTaskNotification,
   EXPECT_EQ(pushed[2].t, 256);
 }
 
-TEST(ICM42605PSensor_onReadTaskNotification,
+TEST(ICM42605Sensor_onReadTaskNotification,
      DoesNotPushSamplesBeforeAsyncReadingBegins) {
   auto deps = buildDefaultDependencies();
   auto *runner =
       static_cast<DeterministicNotificationRunner *>(deps.runner.get());
   auto *outputPipe = deps.outputPipe.get();
   auto *i2c = deps.i2c.get();
-  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ICM42605Sensor *instance = getInstanceWith(std::move(deps));
   ASSERT_NE(instance, nullptr);
 
   EXPECT_CALL(*i2c, transmitReceive(_, Pointee(Eq(FIFO_COUNTH)), 1, _, 2, _))
@@ -245,14 +245,14 @@ TEST(ICM42605PSensor_onReadTaskNotification,
   runner->runOneStep();
 }
 
-TEST(ICM42605PSensor_onReadTaskNotification,
+TEST(ICM42605Sensor_onReadTaskNotification,
      DoesNotPushSampleWhenFIFOCountReadFails) {
   auto deps = buildDefaultDependencies();
   auto *runner =
       static_cast<DeterministicNotificationRunner *>(deps.runner.get());
   auto *outputPipe = deps.outputPipe.get();
   auto *i2c = deps.i2c.get();
-  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ICM42605Sensor *instance = getInstanceWith(std::move(deps));
   ASSERT_NE(instance, nullptr);
 
   EXPECT_CALL(*i2c, transmitReceive(_, _, _, _, _, _)).Times(AnyNumber());
@@ -268,14 +268,14 @@ TEST(ICM42605PSensor_onReadTaskNotification,
   instance->requestStopAsync();
 }
 
-TEST(ICM42605PSensor_onReadTaskNotification,
+TEST(ICM42605Sensor_onReadTaskNotification,
      DoesNotPushSampleWhenFIFODataReadFails) {
   auto deps = buildDefaultDependencies();
   auto *runner =
       static_cast<DeterministicNotificationRunner *>(deps.runner.get());
   auto *outputPipe = deps.outputPipe.get();
   auto *i2c = deps.i2c.get();
-  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ICM42605Sensor *instance = getInstanceWith(std::move(deps));
   ASSERT_NE(instance, nullptr);
 
   std::array<uint8_t, 2> fifoCount = {0x00, 0x01};
@@ -293,14 +293,14 @@ TEST(ICM42605PSensor_onReadTaskNotification,
   instance->requestStopAsync();
 }
 
-TEST(ICM42605PSensor_onReadTaskNotification,
+TEST(ICM42605Sensor_onReadTaskNotification,
      DoesNotPushSampleWhenFIFOEmptyBitIsSet) {
   auto deps = buildDefaultDependencies();
   auto *runner =
       static_cast<DeterministicNotificationRunner *>(deps.runner.get());
   auto *outputPipe = deps.outputPipe.get();
   auto *i2c = deps.i2c.get();
-  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ICM42605Sensor *instance = getInstanceWith(std::move(deps));
   ASSERT_NE(instance, nullptr);
 
   std::array<uint8_t, 2> fifoCount = {0x00, 0x01};
@@ -322,14 +322,14 @@ TEST(ICM42605PSensor_onReadTaskNotification,
   instance->requestStopAsync();
 }
 
-TEST(ICM42605PSensor_onReadTaskNotification,
+TEST(ICM42605Sensor_onReadTaskNotification,
      DoesNotPushSampleWhenAccelBitIsClear) {
   auto deps = buildDefaultDependencies();
   auto *runner =
       static_cast<DeterministicNotificationRunner *>(deps.runner.get());
   auto *outputPipe = deps.outputPipe.get();
   auto *i2c = deps.i2c.get();
-  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ICM42605Sensor *instance = getInstanceWith(std::move(deps));
   ASSERT_NE(instance, nullptr);
 
   std::array<uint8_t, 2> fifoCount = {0x00, 0x01};
@@ -351,14 +351,14 @@ TEST(ICM42605PSensor_onReadTaskNotification,
   instance->requestStopAsync();
 }
 
-TEST(ICM42605PSensor_onReadTaskNotification,
+TEST(ICM42605Sensor_onReadTaskNotification,
      DoesNotPushSampleWhenGyroBitIsClear) {
   auto deps = buildDefaultDependencies();
   auto *runner =
       static_cast<DeterministicNotificationRunner *>(deps.runner.get());
   auto *outputPipe = deps.outputPipe.get();
   auto *i2c = deps.i2c.get();
-  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ICM42605Sensor *instance = getInstanceWith(std::move(deps));
   ASSERT_NE(instance, nullptr);
 
   std::array<uint8_t, 2> fifoCount = {0x00, 0x01};
@@ -380,14 +380,14 @@ TEST(ICM42605PSensor_onReadTaskNotification,
   instance->requestStopAsync();
 }
 
-TEST(ICM42605PSensor_onReadTaskNotification,
+TEST(ICM42605Sensor_onReadTaskNotification,
      DoesNotPushSampleWhenTimestampBitIsClear) {
   auto deps = buildDefaultDependencies();
   auto *runner =
       static_cast<DeterministicNotificationRunner *>(deps.runner.get());
   auto *outputPipe = deps.outputPipe.get();
   auto *i2c = deps.i2c.get();
-  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ICM42605Sensor *instance = getInstanceWith(std::move(deps));
   ASSERT_NE(instance, nullptr);
 
   std::array<uint8_t, 2> fifoCount = {0x00, 0x01};
@@ -409,14 +409,14 @@ TEST(ICM42605PSensor_onReadTaskNotification,
   instance->requestStopAsync();
 }
 
-TEST(ICM42605PSensor_onReadTaskNotification,
+TEST(ICM42605Sensor_onReadTaskNotification,
      DoesNotPushSamplesWhenAnyRawSensorValueIsInvalid) {
   auto deps = buildDefaultDependencies();
   auto *runner =
       static_cast<DeterministicNotificationRunner *>(deps.runner.get());
   auto *outputPipe = deps.outputPipe.get();
   auto *i2c = deps.i2c.get();
-  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ICM42605Sensor *instance = getInstanceWith(std::move(deps));
   ASSERT_NE(instance, nullptr);
 
   constexpr size_t fifoPacketSize = 16;
@@ -457,7 +457,7 @@ TEST(ICM42605Sensor_onReadTaskNotification,
       static_cast<DeterministicNotificationRunner *>(deps.runner.get());
   auto *outputPipe = deps.outputPipe.get();
   auto *i2c = deps.i2c.get();
-  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ICM42605Sensor *instance = getInstanceWith(std::move(deps));
   ASSERT_NE(instance, nullptr);
 
   std::array<uint8_t, 2> fifoCount = {0x00, 0x01};
@@ -479,7 +479,7 @@ TEST(ICM42605Sensor_onReadTaskNotification,
   instance->requestStopAsync();
 }
 
-TEST(ICM42605PSensor_onReadTaskNotification,
+TEST(ICM42605Sensor_onReadTaskNotification,
      DrainsFIFOAndNotifiesCoordinatorWhenStopping) {
   auto deps = buildDefaultDependencies();
   auto *runner =
@@ -487,7 +487,7 @@ TEST(ICM42605PSensor_onReadTaskNotification,
   auto *outputPipe = deps.outputPipe.get();
   auto *i2c = deps.i2c.get();
   TaskHandle_t coordinator = &deps.coordinator;
-  ICM42605PSensor *instance = getInstanceWith(std::move(deps));
+  ICM42605Sensor *instance = getInstanceWith(std::move(deps));
   ASSERT_NE(instance, nullptr);
 
   std::array<uint8_t, 2> fifoCount = {0x00, 0x21};

@@ -49,7 +49,7 @@ Development notes:
 https://docs.espressif.com/projects/esp-idf/en/release-v5.5/esp32s3/api-reference/peripherals/i2c.html
 */
 
-class ICM42605PSensor : public IMUSensorPort {
+class ICM42605Sensor : public IMUSensorPort {
 public:
   /*
   Applies for both the accelerometer and gyroscope.
@@ -72,7 +72,7 @@ public:
     ODR_12_5_HZ = 0x0b,
   };
 
-  static ICM42605PSensor *getInstance(
+  static ICM42605Sensor *getInstance(
       LoggerPort *logger,
       std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
       TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
@@ -85,7 +85,7 @@ public:
   static void resetInstanceForTests();
 #endif
 
-  ~ICM42605PSensor() override;
+  ~ICM42605Sensor() override;
 
   std::optional<IMUSample> readSync() override;
   void beginAsync() override;
@@ -155,7 +155,7 @@ private:
     ZA_ST_DATA = 0x3d
   };
 
-  ICM42605PSensor(
+  ICM42605Sensor(
       LoggerPort *logger,
       std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
       TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
@@ -181,14 +181,14 @@ private:
   uint16_t lastFIFOTimestampRaw = 0;
   uint32_t fifoTimestampUs = 0;
   struct InstanceState {
-    std::unique_ptr<ICM42605PSensor> instance;
+    std::unique_ptr<ICM42605Sensor> instance;
     SemaphoreHandle_t semaphoreHandle;
     StaticSemaphore_t semaphoreControlBlock;
     portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
   } static instanceState;
 
   // Initialization
-  static std::unique_ptr<ICM42605PSensor>
+  static std::unique_ptr<ICM42605Sensor>
   create(LoggerPort *logger,
          std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
          TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,

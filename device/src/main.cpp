@@ -13,7 +13,7 @@
 #include <Constants.hpp>
 #include <FreeRTOSLoopRunner.hpp>
 #include <FreeRTOSNotificationRunner.hpp>
-#include <ICM42605PSensor.hpp>
+#include <ICM42605Sensor.hpp>
 #include <IMUSignalProcessor.hpp>
 #include <LED.hpp>
 #include <Logger.hpp>
@@ -103,10 +103,10 @@ extern "C" void app_main() {
   UARTLogger imuLogger("IMU", LogLevel::DEBUG);
   auto imuRunner = std::make_unique<FreeRTOSNotificationRunner>(
       "readTask", IMU_READ_TASK_STACK_SIZE, IMU_READ_TASK_PRIORITY);
-  IMUSensorPort *imu = ICM42605PSensor::getInstance(
+  IMUSensorPort *imu = ICM42605Sensor::getInstance(
       &imuLogger, samplingPipe, coordinator, std::move(imuRunner),
       std::make_unique<I2CMasterReal>(),
-      ICM42605PSensor::OutputDataRate::ODR_100_HZ);
+      ICM42605Sensor::OutputDataRate::ODR_100_HZ);
   if (imu == nullptr) {
     imuLogger.error("Failed to initialize ICM42605 sensor");
     return;

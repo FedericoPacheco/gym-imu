@@ -9,8 +9,8 @@ ICM42605PSensor *ICM42605PSensor::getInstance(
     LoggerPort *logger,
     std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
     TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
-    std::unique_ptr<I2CMasterPort> i2c, gpio_num_t SCLPin, gpio_num_t SDAPin,
-    gpio_num_t INTPin, uint32_t clockSpeedHz) {
+    std::unique_ptr<I2CMasterPort> i2c, OutputDataRate odr, gpio_num_t SCLPin,
+    gpio_num_t SDAPin, gpio_num_t INTPin, uint32_t busClockSpeedHz) {
 
   if (ICM42605PSensor::instanceState.semaphoreHandle == nullptr) {
     rtosTaskEnterCritical(&ICM42605PSensor::instanceState.mux);
@@ -37,8 +37,8 @@ ICM42605PSensor *ICM42605PSensor::getInstance(
   }
   if (!ICM42605PSensor::instanceState.instance) {
     ICM42605PSensor::instanceState.instance = ICM42605PSensor::create(
-        logger, outputPipe, coordinator, std::move(runner), std::move(i2c),
-        SCLPin, SDAPin, INTPin, clockSpeedHz);
+        logger, outputPipe, coordinator, std::move(runner), std::move(i2c), odr,
+        SCLPin, SDAPin, INTPin, busClockSpeedHz);
   }
   ICM42605PSensor *instance = ICM42605PSensor::instanceState.instance.get();
   rtosSemaphoreGive(ICM42605PSensor::instanceState.semaphoreHandle);
@@ -205,15 +205,15 @@ std::unique_ptr<ICM42605PSensor> ICM42605PSensor::create(
     LoggerPort *logger,
     std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
     TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
-    std::unique_ptr<I2CMasterPort> i2c, gpio_num_t SCLPin, gpio_num_t SDAPin,
-    gpio_num_t INTPin, uint32_t clockSpeedHz) {
+    std::unique_ptr<I2CMasterPort> i2c, OutputDataRate odr, gpio_num_t SCLPin,
+    gpio_num_t SDAPin, gpio_num_t INTPin, uint32_t busClockSpeedHz) {
 
   if (!logger || !outputPipe || !runner || !i2c || !coordinator)
     return nullptr;
 
   std::unique_ptr<ICM42605PSensor> imu(new (std::nothrow) ICM42605PSensor(
-      logger, outputPipe, coordinator, std::move(runner), std::move(i2c),
-      SCLPin, SDAPin, INTPin, clockSpeedHz));
+      logger, outputPipe, coordinator, std::move(runner), std::move(i2c), odr,
+      SCLPin, SDAPin, INTPin, busClockSpeedHz));
   if (!imu)
     return nullptr;
 
@@ -238,11 +238,11 @@ ICM42605PSensor::ICM42605PSensor(
     LoggerPort *logger,
     std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
     TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
-    std::unique_ptr<I2CMasterPort> i2c, gpio_num_t SCLPin, gpio_num_t SDAPin,
-    gpio_num_t INTPin, uint32_t clockSpeedHz)
+    std::unique_ptr<I2CMasterPort> i2c, OutputDataRate odr, gpio_num_t SCLPin,
+    gpio_num_t SDAPin, gpio_num_t INTPin, uint32_t busClockSpeedHz)
     : logger(logger), outputPipe(outputPipe), coordinator(coordinator),
-      runner(std::move(runner)), i2c(std::move(i2c)), SCLPin(SCLPin),
-      SDAPin(SDAPin), INTPin(INTPin), clockSpeedHz(clockSpeedHz),
+      runner(std::move(runner)), i2c(std::move(i2c)), odr(odr), SCLPin(SCLPin),
+      SDAPin(SDAPin), INTPin(INTPin), busClockSpeedHz(busClockSpeedHz),
       busHandle(nullptr), deviceHandle(nullptr) {}
 
 bool ICM42605PSensor::initializeI2CBus() {
@@ -273,7 +273,7 @@ bool ICM42605PSensor::addSensorToI2CBus() {
   i2c_device_config_t deviceConfig{};
   deviceConfig.dev_addr_length = I2C_ADDR_BIT_LEN_7;
   deviceConfig.device_address = ICM42605PSensor::DEVICE_ADDRESS;
-  deviceConfig.scl_speed_hz = this->clockSpeedHz;
+  deviceConfig.scl_speed_hz = this->busClockSpeedHz;
 
   RETURN_FALSE_ON_ESP_ERROR(
       this->i2c->addDevice(this->busHandle, deviceConfig, &this->deviceHandle),
@@ -393,17 +393,10 @@ bool ICM42605PSensor::configureSensor() {
   Bits:
     7,6,5:    011 (gyro full-scale = ±250 dps)
     4:          0 (reserved)
-    3,2,1,0: 1000 (output data rate (ODR) = 100Hz)
+    3,2,1,0: 0000 (user-selected ODR)
   */
-  // if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::GYRO_CONFIG0,
-  //                                   0x06, 0b01101000, 0b11101111)) {
-  //   this->logger->error("Failed to configure GYRO_CONFIG0 register.");
-  //   return false;
-  // }
-
-  // Temporary: 12.5hz ODR
   if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::GYRO_CONFIG0,
-                                    0x06, 0b01101011, 0b11101111)) {
+                                    0x06, 0b01100000 | this->odr, 0b11101111)) {
     this->logger->error("Failed to configure GYRO_CONFIG0 register.");
     return false;
   }
@@ -413,18 +406,10 @@ bool ICM42605PSensor::configureSensor() {
   Bits:
     7,6,5:    011 (accel full-scale = ±2 g)
     4:          0 (reserved)
-    3,2,1,0: 1000 (output data rate = 100Hz)
+    3,2,1,0: 0000 (user-selected ODR)
   */
-  // if
-  // (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::ACCEL_CONFIG0,
-  //                                   0x06, 0b01101000, 0b11101111)) {
-  //   this->logger->error("Failed to configure ACCEL_CONFIG0 register.");
-  //   return false;
-  // }
-
-  // Temporary: 12.5hz ODR
   if (!this->writeAndVerifyRegister(ICM42605PSensor::Registers::ACCEL_CONFIG0,
-                                    0x06, 0b01101011, 0b11101111)) {
+                                    0x06, 0b01100000 | this->odr, 0b11101111)) {
     this->logger->error("Failed to configure ACCEL_CONFIG0 register.");
     return false;
   }
@@ -617,7 +602,7 @@ bool ICM42605PSensor::enableFIFO() {
 
   Note 1: partial reads are disabled because they're error-prone. The FIFO_DATA
   pointer works at the byte level, not at the packet level. Any sort of error
-  (such as partial reads filled with 0xFFs for the trailing bytes) may shift it
+  (such as partial reads filled with 0xFFs on the trailing bytes) may shift it
   and make parsing fail entirely for the latter packets, as a data byte is
   confused with a header. With partial reads disabled, after each batch read the
   pointer goes back to the beginning of the FIFO, which guarantees alignment.
@@ -690,7 +675,6 @@ int32_t ICM42605PSensor::getFIFOLostPacketCount() {
                            fifoLostPktBuffer)) {
     return -1;
   }
-  //
   return static_cast<int32_t>(
       this->toUInt16(fifoLostPktBuffer[0], fifoLostPktBuffer[1]));
 }

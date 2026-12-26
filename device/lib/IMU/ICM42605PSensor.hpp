@@ -42,19 +42,39 @@ Espressif docs:
 https://docs.espressif.com/projects/esp-idf/en/release-v5.5/esp32s3/api-reference/peripherals/i2c.html
 */
 
-// TODO: write unit tests where possible
 // TODO: tweak FIFO watermark for performance
 
 class ICM42605PSensor : public IMUSensorPort {
 public:
-  static ICM42605PSensor *
-  getInstance(LoggerPort *logger,
-              std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
-              TaskHandle_t coordinator,
-              std::unique_ptr<NotificationRunner> runner,
-              std::unique_ptr<I2CMasterPort> i2c,
-              gpio_num_t SCLPin = GPIO_NUM_6, gpio_num_t SDAPin = GPIO_NUM_5,
-              gpio_num_t INTPin = GPIO_NUM_4, uint32_t clockSpeedHz = 400000);
+  /*
+  Applies for both the accelerometer and gyroscope.
+  The accelerometer also allows 6.25Hz, 3.125Hz, and 1.5625Hz, but they are not
+  used because they are just too slow for this application as well getting out
+  of sync with the gyroscope.
+  Don't confuse ODR with sampling frequency. As indicated in section "5. Signal
+  Path", the ADC samples at much higher rates internally but decimates it.
+  */
+  enum OutputDataRate : uint8_t {
+    ODR_8_KHZ = 0x03,
+    ODR_4_KHZ = 0x04,
+    ODR_2_KHZ = 0x05,
+    ODR_1_KHZ = 0x06,
+    ODR_500_HZ = 0x0f,
+    ODR_200_HZ = 0x07,
+    ODR_100_HZ = 0x08,
+    ODR_50_HZ = 0x09,
+    ODR_25_HZ = 0x0a,
+    ODR_12_5_HZ = 0x0b,
+  };
+
+  static ICM42605PSensor *getInstance(
+      LoggerPort *logger,
+      std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
+      TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
+      std::unique_ptr<I2CMasterPort> i2c,
+      OutputDataRate odr = OutputDataRate::ODR_100_HZ,
+      gpio_num_t SCLPin = GPIO_NUM_6, gpio_num_t SDAPin = GPIO_NUM_5,
+      gpio_num_t INTPin = GPIO_NUM_4, uint32_t busClockSpeedHz = 400000);
 
 #if defined(UNIT_TEST) && !defined(ESP_PLATFORM)
   static void resetInstanceForTests();
@@ -134,8 +154,8 @@ private:
       LoggerPort *logger,
       std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
       TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
-      std::unique_ptr<I2CMasterPort> i2c, gpio_num_t SCLPin, gpio_num_t SDAPin,
-      gpio_num_t INTPin, uint32_t clockSpeedHz);
+      std::unique_ptr<I2CMasterPort> i2c, OutputDataRate odr, gpio_num_t SCLPin,
+      gpio_num_t SDAPin, gpio_num_t INTPin, uint32_t busClockSpeedHz);
 
   LoggerPort *logger;
   std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe;
@@ -143,8 +163,9 @@ private:
   std::unique_ptr<NotificationRunner> runner;
   std::unique_ptr<I2CMasterPort> i2c;
 
+  OutputDataRate odr;
   gpio_num_t SCLPin, SDAPin, INTPin;
-  uint32_t clockSpeedHz;
+  uint32_t busClockSpeedHz;
   i2c_master_bus_handle_t busHandle;
   i2c_master_dev_handle_t deviceHandle;
   std::atomic<State> state{State::IDLE};
@@ -165,8 +186,9 @@ private:
   create(LoggerPort *logger,
          std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> outputPipe,
          TaskHandle_t coordinator, std::unique_ptr<NotificationRunner> runner,
-         std::unique_ptr<I2CMasterPort> i2c, gpio_num_t SCLPin,
-         gpio_num_t SDAPin, gpio_num_t INTPin, uint32_t clockSpeedHz);
+         std::unique_ptr<I2CMasterPort> i2c, OutputDataRate odr,
+         gpio_num_t SCLPin, gpio_num_t SDAPin, gpio_num_t INTPin,
+         uint32_t busClockSpeedHz);
   bool initializeI2CBus();
   bool addSensorToI2CBus();
   bool testConnection();

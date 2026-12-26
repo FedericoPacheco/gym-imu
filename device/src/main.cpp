@@ -1,3 +1,4 @@
+#include "adapters/I2CMasterReal.hpp"
 #include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/projdefs.h"
@@ -10,7 +11,6 @@
 #include <BLE.hpp>
 #include <Button.hpp>
 #include <Constants.hpp>
-#include "adapters/I2CMasterReal.hpp"
 #include <FreeRTOSLoopRunner.hpp>
 #include <FreeRTOSNotificationRunner.hpp>
 #include <ICM42605PSensor.hpp>
@@ -105,7 +105,8 @@ extern "C" void app_main() {
       "readTask", IMU_READ_TASK_STACK_SIZE, IMU_READ_TASK_PRIORITY);
   IMUSensorPort *imu = ICM42605PSensor::getInstance(
       &imuLogger, samplingPipe, coordinator, std::move(imuRunner),
-      std::make_unique<I2CMasterReal>());
+      std::make_unique<I2CMasterReal>(),
+      ICM42605PSensor::OutputDataRate::ODR_100_HZ);
   if (imu == nullptr) {
     imuLogger.error("Failed to initialize ICM42605 sensor");
     return;

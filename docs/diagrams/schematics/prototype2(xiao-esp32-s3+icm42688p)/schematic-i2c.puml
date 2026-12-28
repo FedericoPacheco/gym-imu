@@ -24,7 +24,8 @@ package "Enclosure" {
     package "Surface-visible" {
         component "On/Off Switch" as switch 
         component "Recording button" as button
-        component "Recording LED" as led
+        component "Recording LED" as recordingLed
+        component "Turned-on LED" as turnedOnLed
     }
 }
 
@@ -56,14 +57,17 @@ sensor "AD0" -- gnd
 button "(+)" -right- vcc
 button "(-)" -right- "GPIO1" microcontroller
 microcontroller "GPIO1" -right- gnd: 10kΩ resistor
-led "(+)" -right- "GPIO2" microcontroller: 220Ω resistor
-led "(-)" -right- gnd
+recordingLed "(+)" -right- "GPIO2" microcontroller: 220Ω resistor
+recordingLed "(-)" -right- gnd
+turnedOnLed "(+)" -right- "GPIO3" microcontroller: 220Ω resistor
+turnedOnLed "(-)" -right- gnd
 
 ' BLE 
 microcontroller "U.FL" -left- antenna
 
 ' Diagram formatting
 antenna -[hidden]up- battery
-led -[hidden]down- button
+recordingLed -[hidden]down- button
+turnedOnLed -[hidden]down- button
 
 @enduml

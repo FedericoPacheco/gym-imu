@@ -48,14 +48,15 @@ extern "C" void app_main() {
   auto ledRunner = std::make_unique<FreeRTOSLoopRunner>(
       "ledTask", LED_TASK_STACK_SIZE, LED_TASK_PRIORITY, pdMS_TO_TICKS(100));
   UARTLogger ledLogger("LED", LogLevel::WARN);
-  std::unique_ptr<LED> led = LED::create(std::move(ledRunner), &ledLogger);
+  std::unique_ptr<LED> led =
+      LED::create(std::move(ledRunner), &ledLogger, GPIO_NUM_9);
   if (led == nullptr) {
     ledLogger.error("Failed to initialize LED");
     return;
   }
 
   UARTLogger buttonLogger("Button", LogLevel::WARN);
-  std::unique_ptr<Button> button = Button::create(&buttonLogger);
+  std::unique_ptr<Button> button = Button::create(&buttonLogger, GPIO_NUM_3);
   if (button == nullptr) {
     buttonLogger.error("Failed to initialize Button");
     return;

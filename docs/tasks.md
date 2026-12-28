@@ -23,8 +23,6 @@ Other rules:
 
 ### In Progress
 
-- Resume ICM42688P basic driver implementation.
-
 ### Next
 
 ### Backlog
@@ -156,3 +154,4 @@ they are more prone to become outdated/stale.
 - Read ICM-42688-P datasheet and review existing driver code referenced in ADR-11.
 - Perform tests to verify that the received sensor works and corresponds with the behavior documented in the datasheet. Result: it doesn't. I received an BMI323 instead of an ICM42688P. Purchased two another sensors from another vendor on Mercado Libre Internacional.
 - Implement a Kalman filter variant (classic, extended, unscented, etc.) on a jupyter notebook to compute orientation. Derive and document throughoutly all necessary equations and steps. Compare it against the Mahony Filter and a reference Kalman filter implementation.
+- Implement ICM42605 driver with the following features: complete initialization and sensor configuration, synchronous reading from registers, asyncronous reading from FIFO + ISR + FreeRTOS task, self-test, extended IMUSample with temperature and timestamp. Use the MPU6050 class as a reference.

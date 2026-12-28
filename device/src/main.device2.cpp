@@ -23,6 +23,9 @@
 #include <esp_system.h>
 
 /*
+Useful commands:
+Compile:                     pio run -e device2
+Flash and monitor:           pio run -e device2 -t upload -t monitor
 Configure firmware settings: pio run -t menuconfig -e device2
 
 Advanced debugging guides:

@@ -16,7 +16,6 @@ public:
   virtual ~IMUSensorPort() = default;
 
   virtual std::optional<IMUSample> readSync() = 0;
-  virtual std::optional<IMUSample> readAsync() = 0;
   virtual void beginAsync() = 0;
   virtual void requestStopAsync() = 0;
 };

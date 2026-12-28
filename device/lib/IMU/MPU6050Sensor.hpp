@@ -17,20 +17,18 @@
 /*
 Overview:
 A class to interface with the MPU6050 IMU sensor that stores samples in a pipe
-for later consumption by other tasks. Also provides sync/async reading
-capabilities, but they are not currently use directly in the project.
+for later consumption by other tasks. Also provides sync reading
+capabilities, but it isn't currently used directly in the project.
 
 How it works:
 - Initializes and configures the MPU6050 sensor over I2C, as well as its FIFO
 buffer and interrupt configuration.
 - It leverages FreeRTOS tasks, notifications and a pipe (queue under the hood)
 to handle data reading in the background. An interrupt service routine (ISR)
- is triggered when new data is available, notifying the read task to fetch
+is triggered when new data is available, notifying the read task to fetch
 and process the data, which is finally stored in a pipe for later retrieval.
-This process can be turned on and off with a dedicated flag.
 - On synchronous read, it fetches the latest accelerometer and gyroscope data
 directly from the sensor's registers.
-- On asynchronous read, it pops one sample from the pipe, if available.
 
 How to use:
 Refer to main.cpp
@@ -43,6 +41,8 @@ a workaround for the limitations of the available hardware here in Argentina.
 
 class MPU6050Sensor : public IMUSensorPort {
 public:
+  static constexpr int MAX_PACKET_BATCH = 32;
+
   static MPU6050Sensor *
   getInstance(LoggerPort *logger,
               std::shared_ptr<Pipe<IMUSample, SAMPLING_PIPE_SIZE>> pipe,
@@ -61,7 +61,6 @@ public:
   ~MPU6050Sensor() override;
 
   std::optional<IMUSample> readSync() override;
-  std::optional<IMUSample> readAsync() override;
   void beginAsync() override;
   void requestStopAsync() override;
 
@@ -129,7 +128,8 @@ private:
   void batchReadDMPQueue(uint16_t initialFifoCount);
   std::tuple<mpud::raw_axes_t, mpud::raw_axes_t>
   parseSensorData(const uint8_t *data);
-  IMUSample toIMUSample(mpud::raw_axes_t aRaw, mpud::raw_axes_t wRaw);
+  IMUSample toIMUSample(mpud::raw_axes_t aRaw, mpud::raw_axes_t wRaw,
+                        int16_t tempRaw);
   void setNextSeq();
   uint32_t getNextSeq();
   void resetNextSeq();

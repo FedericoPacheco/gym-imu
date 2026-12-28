@@ -34,4 +34,5 @@ public:
 
   virtual esp_err_t acceleration(mpud::raw_axes_t *accel) = 0;
   virtual esp_err_t rotation(mpud::raw_axes_t *gyro) = 0;
+  virtual esp_err_t temperature(int16_t *temp) = 0;
 };

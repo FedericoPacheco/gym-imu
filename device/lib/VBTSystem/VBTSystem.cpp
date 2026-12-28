@@ -86,7 +86,7 @@ bool VBTSystem::stopPipeline() {
   if (this->signalProcessingEnabled) {
     this->processor->requestStopProcessing();
     if (!this->waitForStop(IMUSignalProcessor::STOPPED_MASK,
-                           "signal processor"))
+                           "Signal processor"))
       return false;
   }
 
@@ -96,13 +96,13 @@ bool VBTSystem::stopPipeline() {
 
 bool VBTSystem::waitForStop(uint32_t notificationMask, const char *stage) {
   uint32_t notificationValue = 0;
-  const BaseType_t notified =
-      rtosTaskNotifyWait(0, notificationMask, &notificationValue,
-                         MAX_BLOCKING_TIME_AFTER_STOP_TICKS);
+  const BaseType_t notified = rtosTaskNotifyWait(
+      0, notificationMask, &notificationValue,
+      MAX_BLOCKING_TIME_AFTER_STOP_TICKS /* portMAX_DELAY */);
   if (notified == pdTRUE && (notificationValue & notificationMask) != 0)
     return true;
 
-  this->logger->error("Failed to stop %s properly; rebooting", stage);
+  this->logger->error("Failed to stop %s properly. Rebooting...", stage);
   rtosTaskDelay(rtosMillisecondsToTicks(100));
   restartDevice(); // Simplest recovery strategy: restart the device
   return false;

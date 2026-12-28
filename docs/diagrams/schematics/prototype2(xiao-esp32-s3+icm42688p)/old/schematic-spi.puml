@@ -37,7 +37,7 @@ note left of microcontroller
 end note
 
 ' Microcontroller + IMU
-microcontroller "D4" -- "INT1" sensor 
+microcontroller "D4" -- "INT/INT1" sensor 
 microcontroller "D5" -- "CS" sensor
 microcontroller "D9 (MISO)" -- "SAO/SDO" sensor
 microcontroller "D10 (MOSI)" -- "SDA/SDI" sensor

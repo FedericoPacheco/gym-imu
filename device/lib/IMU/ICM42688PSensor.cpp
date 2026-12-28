@@ -1,3 +1,5 @@
+#if !defined(UNIT_TEST) || defined(ESP_PLATFORM)
+
 #include "ICM42688PSensor.hpp"
 
 ICM42688PSensor::ICM42688PSensor(LoggerPort *logger, gpio_num_t MOSIPin,
@@ -192,8 +194,6 @@ bool ICM42688PSensor::configurePowerMode() { return true; }
 // TODO: implement
 std::optional<IMUSample> ICM42688PSensor::readSync() { return std::nullopt; }
 // TODO: implement
-std::optional<IMUSample> ICM42688PSensor::readAsync() { return std::nullopt; }
-// TODO: implement
 void ICM42688PSensor::beginAsync() {}
 // TODO: implement
 void ICM42688PSensor::requestStopAsync() {}
@@ -215,3 +215,5 @@ esp_err_t ICM42688PSensor::spiRead(const uint8_t registerAddress,
   // Send a polling transaction, wait for it to complete, and return the result
   return spi_device_transmit(this->deviceHandle, &transaction);
 }
+
+#endif

@@ -186,7 +186,7 @@ void BLE<TransmittedSample>::resetInstanceForTests() {
   BLE<TransmittedSample>::instanceState.initializingInstance = nullptr;
   BLE<TransmittedSample>::instanceState.semaphoreHandle = nullptr;
   BLE<TransmittedSample>::instanceState.semaphoreControlBlock = {};
-  BLE<TransmittedSample>::instanceState.mux = {};
+  BLE<TransmittedSample>::instanceState.mux = portMUX_INITIALIZER_UNLOCKED;
 }
 #endif
 

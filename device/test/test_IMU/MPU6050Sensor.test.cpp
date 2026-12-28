@@ -1,14 +1,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-extern "C" {
-#include <fff.h>
-}
-DEFINE_FFF_GLOBALS;
-
-#include "doubles/ESPIDFDouble.cpp"
 #include "doubles/ESPIDFDouble.hpp"
-#include "doubles/FreeRTOSDouble.cpp"
 #include "doubles/FreeRTOSDouble.hpp"
 #include "doubles/I2CDouble.hpp"
 #include "doubles/LoggerDouble.hpp"
@@ -17,9 +10,9 @@ DEFINE_FFF_GLOBALS;
 #include <DeterministicNotificationRunner.hpp>
 #include <MPU6050Sensor.hpp>
 
-LoggerDouble logger;
-
 namespace {
+
+LoggerDouble logger;
 
 using ::testing::_;
 using ::testing::DoAll;
@@ -289,6 +282,48 @@ TEST(
 }
 
 TEST(MPU6050Sensor_onReadTaskNotification,
+     SetsTemperatureFromRegisterAndDefaultTimestampOnEverySample) {
+  auto deps = buildDefaultDependencies();
+  auto *runner =
+      static_cast<DeterministicNotificationRunner *>(deps.runner.get());
+  auto *sensor = deps.sensor.get();
+  auto *pipe = deps.pipe.get();
+  MPU6050Sensor *instance = getInstanceWith(std::move(deps));
+  std::vector<IMUSample> pushed;
+
+  EXPECT_CALL(*sensor, resetFIFO()).Times(1); // beginAsync() call
+  EXPECT_CALL(*sensor, getFIFOCount()).WillOnce(Return(2 * FIFO_PACKET_SIZE));
+  EXPECT_CALL(*sensor, lastError()).WillOnce(Return(ESP_OK));
+  // 3400 / 340 + 36.53 = 46.53 °C, read once per batch
+  EXPECT_CALL(*sensor, temperature(_))
+      .Times(1)
+      .WillOnce(Invoke([](int16_t *temp) {
+        *temp = 3400;
+        return ESP_OK;
+      }));
+  EXPECT_CALL(*sensor, readFIFO(FIFO_PACKET_SIZE, _))
+      .Times(2)
+      .WillRepeatedly(Invoke(fillDeterministicFIFOPacket));
+  EXPECT_CALL(*pipe, push(_))
+      .Times(2)
+      .WillRepeatedly(Invoke([&pushed](const IMUSample &sample) {
+        pushed.push_back(sample);
+        return true;
+      }));
+
+  instance->beginAsync();
+  runner->notify();
+  runner->runOneStep();
+  instance->requestStopAsync();
+
+  ASSERT_EQ(pushed.size(), 2u);
+  for (const auto &sample : pushed) {
+    EXPECT_NEAR(sample.T, 46.53f, 1e-3f);
+    EXPECT_EQ(sample.t, 0u);
+  }
+}
+
+TEST(MPU6050Sensor_onReadTaskNotification,
      ConvertsRawBytesAndPushesSampleWithGravityScaling) {
   auto deps = buildDefaultDependencies();
   auto *runner =
@@ -398,13 +433,14 @@ TEST(MPU6050Sensor_onReadTaskNotification,
 
   EXPECT_CALL(*sensor, resetFIFO()).Times(2);
   EXPECT_CALL(*sensor, getFIFOCount())
-      .WillOnce(Return((IMU_READ_TASK_MAX_BATCH + 2) * FIFO_PACKET_SIZE));
+      .WillOnce(
+          Return((MPU6050Sensor::MAX_PACKET_BATCH + 2) * FIFO_PACKET_SIZE));
   EXPECT_CALL(*sensor, lastError()).WillOnce(Return(ESP_OK));
   EXPECT_CALL(*sensor, readFIFO(FIFO_PACKET_SIZE, _))
-      .Times(IMU_READ_TASK_MAX_BATCH)
+      .Times(MPU6050Sensor::MAX_PACKET_BATCH)
       .WillRepeatedly(Invoke(fillDeterministicFIFOPacket));
   EXPECT_CALL(*pipe, push(_))
-      .Times(IMU_READ_TASK_MAX_BATCH)
+      .Times(MPU6050Sensor::MAX_PACKET_BATCH)
       .WillRepeatedly(Return(true));
 
   instance->beginAsync();

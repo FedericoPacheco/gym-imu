@@ -31,7 +31,7 @@ See the [C4 Context Diagram](docs/diagrams/c4/context.svg) and [C4 Container Dia
 
 Main technologies used:
 
-- **Device Hardware**: [XIAO ESP32 C3](https://wiki.seeedstudio.com/XIAO_ESP32C3_Getting_Started/), [MPU6050](https://www.invensense.com/products/motion-tracking/6-axis/mpu-6050/)
+- **Device Hardware**: [XIAO ESP32 S3 Plus](https://wiki.seeedstudio.com/XIAO_ESP32S3_Getting_Started/), [ICM42605](https://product.tdk.com/en/search/sensor/mortion-inertial/imu/info?part_no=ICM-42605) (formerly: [XIAO ESP32 C3](https://wiki.seeedstudio.com/XIAO_ESP32C3_Getting_Started/), [MPU6050](https://product.tdk.com/en/search/sensor/mortion-inertial/imu/info?part_no=MPU-6050))
 - **Device Firmware**: PlatformIO with [Espressif IoT Development Framework (ESP-IDF)](https://www.espressif.com/en/products/sdks/esp-idf), [FreeRTOS](https://www.freertos.org/Why-FreeRTOS/What-is-FreeRTOS), NimBLE (Bluetooth Low Energy stack), C++20
 - **Signal Processing**: Python, [NumPy](https://numpy.org/), [SciPy](https://scipy.org/), [Matplotlib](https://matplotlib.org/), [Jupyter](https://jupyter.org/)
 - **Mobile App**: TBD (likely TypeScript + React Native)
@@ -68,7 +68,7 @@ The device is tested at multiple levels:
 
 #### Unit
 
-Most relevant classes (e.g. `MPU6050Sensor`, `BLE`, `IMUSignalProcessor`) are tested in isolation on the host machine, using dependency injection and test seams to replace device dependencies (FreeRTOS, ESP-IDF, NimBLE, I2C, MPU). Test seams consist of:
+Most relevant classes (e.g. `ICM42605Sensor`, `BLE`, `IMUSignalProcessor`) are tested in isolation on the host machine, using dependency injection and test seams to replace device dependencies (FreeRTOS, ESP-IDF, NimBLE, I2C, MPU). Test seams consist of:
 
 - **Ports**: classes/C-interfaces that wrap device dependencies, exposing only the necessary functionality to the rest of the codebase and allowing implementations to be swapped.
 - **Compatibility layers**: using macros, they define structs, types and constants used by the client code but missing on the host. In production, they import device headers directly.
@@ -97,6 +97,7 @@ Currently done manually by compiling, flashing the device and:
 - Measuring continuity or tension with the multimeter.
 - Pressing the record button and physically moving the IMU.
 - Performing BLE operations (e.g. connect, subscribe) with either the [*nRF Connect* mobile app](https://play.google.com/store/apps/details?id=no.nordicsemi.android.mcp&pcampaignid=web_share) or with the `IMUSampleReceiver` Python class.
+- Reviewing I2C transactions with a logic analyzer.
 
 Might consider doing hardware-in-the-loop automated tests in the future.
 
@@ -106,7 +107,7 @@ As outlined in [ADR-8](docs/adrs/8-signal-transformer-steps.md), [ADR-9](docs/ad
 
 | # | Step | Description | Method employed |
 | -- | ---- | ------------ | -------------- |
-| 0 | [**Capture**](signal/0-capture) | Acquire specific force and gyroscope data on each axis. Assign sequence number to each sample. Sampling period is assumed to be constant. | De-queue samples pushed from the `MPU6050Sensor` class. |
+| 0 | [**Capture**](signal/0-capture) | Acquire specific force and gyroscope data on each axis. Assign sequence number to each sample. Sampling period is assumed to be constant. | De-queue samples pushed from the `ICM42605Sensor` class. |
 | 1 | [**Calibration**](signal/1-calibration) | Corrects accelerometer's bias, scale factor error, cross-coupling (misalignment of sensitive axes). Leaves the gyroscope as-is. | Apply affine transformation (extended linear transformation that rotates, shears, scales, and translates) to the specific force. |
 | 2 | [**Noise reduction**](signal/2-noiseReduction) | Reduce random variations in the accelerometer and gyroscope data. | Apply a simple time-domain filter: causal moving average with a short window. Uses the same kernel on all signals to avoid introducing different phase shifts. |
 | 3 | [**Orientation estimation**](signal/3-orientation) | Defines an initial orthonormal reference frame and estimates the device orientation (tilt + relative heading) with respect to it. Also estimates gyroscope bias online. | Perform sensor fusion of the accelerometer and gyroscope with a slightly modified, quaternion-based, Mahony filter. |

@@ -149,8 +149,18 @@
 #### SPI
 
 - [SPI Master Driver](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/peripherals/spi_master.html#spi-master-driver)
-- [SPI Master Driver: examples](https://github.com/espressif/esp-idf/tree/v6.1/examples/peripherals/spi_master)
+- [SPI Master Driver: examples](https://github.com/espressif/esp-idf/tree/master/examples/peripherals/spi_master)
 - [esp32-SPIbus - natanaeljr (SPI Master Driver wrapper)](https://github.com/natanaeljr/esp32-SPIbus)
+
+#### I2C
+
+- [Inter-Integrated Circuit (I2C)](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/peripherals/i2c.html#)
+- [I2C Master Driver: examples](https://github.com/espressif/esp-idf/tree/master/examples/peripherals/i2c)
+
+#### IMUs
+
+- [Github: Invensense reference drivers for ICM* sensors](https://github.com/orgs/tdk-invn-oss/repositories)
+- [Github: motion.mcu.icm45686.driver - Invensense](https://github.com/tdk-invn-oss/motion.mcu.icm45686.driver/tree/main)
 
 ## Signal processing
 

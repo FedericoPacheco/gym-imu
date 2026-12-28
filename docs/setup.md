@@ -171,7 +171,6 @@ Note: script generated with AI.
     source venv/bin/activate    # Linux
     .\venv\Scripts\activate.ps1 # Windows
     ```
-
 2. Install dependencies:
 
     ```bash
@@ -184,3 +183,10 @@ Note: script generated with AI.
     - Black Formatter by Microsoft
     - Jupyter by Microsoft
     - Edit CSV by janisdd
+
+4. In case the virtual environment doesn't show for selection on Jupyter, do:
+    
+    ```bash
+    python -m ipykernel install --user --name=gym-imu-venv --display-name "gym-imu venv"
+    ```
+    Reload the window or restart VS Code.

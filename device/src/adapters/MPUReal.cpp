@@ -75,3 +75,7 @@ esp_err_t MPUReal::acceleration(mpud::raw_axes_t *accel) {
 esp_err_t MPUReal::rotation(mpud::raw_axes_t *gyro) {
   return this->sensor.rotation(gyro);
 }
+
+esp_err_t MPUReal::temperature(int16_t *temp) {
+  return this->sensor.temperature(temp);
+}
